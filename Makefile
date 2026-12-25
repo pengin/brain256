@@ -15,7 +15,9 @@ DTB_SRC_DIR?=/work/cache/kernel
 # p3=data(残り全部)。p3 はこのイメージのサイズまでしか無い。SD カードの実容量
 # まで広げる brainwrt-data-grow は既定で無効にしてある（実機で明示的に enable
 # する）。使うカードが大きいなら、ここを増やしておくのが手軽である。
-IMG_SIZE_M?=4096
+# 既定は 2048MiB(=2.15GB)。市販の「4GB」カードの実容量は 3.7GiB 程度しかなく、
+# 4096MiB(=4.29GB)では入らない。
+IMG_SIZE_M?=2048
 # 起動用 payload を作る Brain のモデル。既定で sh1-sh7 すべてを入れる。
 # BrainLILO は実機の型番から loader/gen3_N.bin を選ぶので、全モデルぶんを置いて
 # おけば 1 枚の SD をどの機種でも起動できる。増える容量は 7 MB ほどで、64 MB の
@@ -140,8 +142,7 @@ docker-image: check-rootfs-fresh docker-dtb docker-loop-clean
 # 配布用の SD イメージを作って zip に固める。読者は「超クイックスタート」で
 # この成果物をダウンロードするだけで済む（README 参照）。
 #
-# 容量は 2048MiB(=2.15GB)。市販の「4GB」カードの実容量は 3.7GiB 程度しかなく、
-# 既定の 4096MiB(=4.29GB)では入らないため、リリース物はこの大きさで作る。
+# 容量は IMG_SIZE_M の指定に左右されないよう、ここで 2048MiB に固定する。
 # 大きなカードを活かしたい読者は brainwrt-data-grow を enable するか、
 # IMG_SIZE_M を上げて自分でビルドする。
 # カーネルのリリースと同じ形にそろえる。タグと zip 名は sd-<version> で、
