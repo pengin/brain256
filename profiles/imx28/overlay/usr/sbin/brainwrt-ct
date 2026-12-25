@@ -32,16 +32,20 @@ cgset() { # cgset <file> <value>
   else printf '%s\n' "$2" > "$1" 2>/dev/null || echo "brainwrt-ct: warn: cannot set $1 (controller not delegated?)" >&2; fi
 }
 
+# 1 以上の 10 進整数だけを受け付ける。先頭の 0 は 8 進数と解釈されるので断る。
+is_count() { case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac; }
 to_bytes() { # 32M/512K/1G/整数 -> バイト
-  v=$1; n=${v%[KMGkmg]}; u=${v#$n}
+  v=$1; n=${v%[KMGkmg]}; u=${v#"$n"}
+  is_count "$n" || die "manifest: bad mem_max: $v (use bytes or K/M/G, e.g. 32M)"
   case "$u" in
     K|k) echo $((n*1024));; M|m) echo $((n*1024*1024));;
     G|g) echo $((n*1024*1024*1024));; "") echo "$n";;
-    *) die "bad size: $v";;
   esac
 }
 cpu_quota() { # "50%" -> "50000 100000"(period=100000us)
-  p=${1%\%}; echo "$((p*1000)) 100000"
+  p=${1%\%}
+  is_count "$p" || die "manifest: bad cpu_max: $1 (use a percentage, e.g. 50%)"
+  echo "$((p*1000)) 100000"
 }
 cgv() { cat "$1" 2>/dev/null; }   # cgroup ファイル読み(欠損時は空文字)
 human() { # bytes -> 0.44M など人間可読に; ""/max は "-"
@@ -112,6 +116,11 @@ load_manifest() {
 cmd_up() {
   name=$1; load_manifest "$name"; d="$APPS/$name"
   merged="$d/merged"; upper="$d/root"; work="$d/work"
+  # 制限値はマウントより前に変換する。コマンド置換の中の die は呼び出し元を
+  # 止めないので、代入の失敗を見て自分で抜ける。
+  mem_bytes=""; quota=""
+  if [ -n "$mem_max" ]; then mem_bytes=$(to_bytes "$mem_max") || exit 1; fi
+  if [ -n "$cpu_max" ]; then quota=$(cpu_quota "$cpu_max") || exit 1; fi
   # 同じ upper/work の overlay を重ねると動作が保証されない。起動中なら断り、
   # クラッシュ後にマウントだけが残っているときは、外してから始める。
   if ct_alive "$name"; then die "already up: $name (run 'down $name' first)"; fi
@@ -128,8 +137,8 @@ cmd_up() {
   # 階層でも best-effort で有効化しておく（失敗しても down-grade して続行）。
   [ "$DRY" = 1 ] || echo "+memory +cpu" > "$CGROOT/cgroup.subtree_control" 2>/dev/null || true
   [ "$DRY" = 1 ] || echo "+memory +cpu" > "$CGBASE/cgroup.subtree_control" 2>/dev/null || true
-  [ -n "$mem_max" ] && cgset "$cg/memory.max" "$(to_bytes "$mem_max")"
-  [ -n "$cpu_max" ] && cgset "$cg/cpu.max" "$(cpu_quota "$cpu_max")"
+  [ -n "$mem_bytes" ] && cgset "$cg/memory.max" "$mem_bytes"
+  [ -n "$quota" ] && cgset "$cg/cpu.max" "$quota"
   # --- ujail コマンド組み立て(HWで要検証のフラグはこのブロックだけ) ---
   set -- ujail -R "$merged" -p -h "$hostname"
   [ "$seccomp" = none ] || [ "$seccomp" = default ] || set -- "$@" -S "$seccomp"
