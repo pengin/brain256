@@ -65,8 +65,7 @@ EOF
 chmod +x "$stub/ujail"
 
 # 登録するバンドル: 少し生きてから終了するだけのスタブ（"foo" 実行ファイル）。
-# 一瞬で終了すると reap_on_exit の最初のポーリングが「起動を観測する」前に
-# 終わってしまい得るため、短い生存時間を持たせる。
+# 生存時間は FOO_LIFETIME（秒）で変える。0 なら起動してすぐに終了する。
 #
 # exec は実ホストの絶対パス（stub 配下）を指す。本来は overlay マウント後の
 # merged/usr/bin/foo を ujail が chroot 的に -R で解決する想定だが、このテストの
@@ -76,7 +75,7 @@ chmod +x "$stub/ujail"
 foo_bin="$stub/foo-app"
 cat > "$foo_bin" << 'EOF'
 #!/bin/sh
-sleep 1
+sleep "${FOO_LIFETIME:-1}"
 exit 0
 EOF
 chmod +x "$foo_bin"
@@ -140,6 +139,39 @@ while [ ! -s "$KDRESET_CALLS_FILE" ]; do
   sleep 0.1 2>/dev/null || sleep 1
 done
 [ -s "$KDRESET_CALLS_FILE" ] || { echo "kdreset not called in racing-down scenario"; fail=1; }
+
+echo "--- a bundle that exits immediately is torn down too ---"
+wait_down() { # PID ファイルとマウントが消えるまで待つ
+  i=0
+  while [ -e "$RUNDIR/foo.pid" ] || [ "$(mounts)" != 0 ]; do
+    i=$((i + 1)); [ "$i" -gt 50 ] && return 1
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+}
+: > "$FAKE_MOUNTS"; : > "$CGROOT/brainwrt-ct/foo/cgroup.procs"
+export FOO_LIFETIME=0
+must ct up foo
+must wait_down
+
+echo "--- up must not keep the caller's stdout open while the bundle runs ---"
+export FOO_LIFETIME=3
+start=$(date +%s)
+out=$(ct up foo)
+took=$(( $(date +%s) - start ))
+[ "$took" -lt 3 ] || { echo "up blocked its caller for ${took}s"; fail=1; }
+echo "$out" | grep -q 'up foo (pid [0-9]' || { echo "unexpected up output: $out"; fail=1; }
+
+echo "--- the watcher of a previous up must not tear down the next one ---"
+must ct down foo
+: > "$CGROOT/brainwrt-ct/foo/cgroup.procs"
+# 新しいコンテナが、まだ cgroup に登録されていない瞬間を模擬する。
+sleep 30 & next=$!
+echo "$next" > "$RUNDIR/foo.pid"
+echo "overlay $APPS/foo/merged overlay rw 0 0" > "$FAKE_MOUNTS"
+sleep 1
+[ "$(mounts)" = 1 ] || { echo "old watcher unmounted the new container"; fail=1; }
+[ "$(cat "$RUNDIR/foo.pid" 2>/dev/null)" = "$next" ] || { echo "old watcher removed the new pid file"; fail=1; }
+kill "$next"; export FOO_LIFETIME=1
 
 echo "--- up while already up must fail and leave the running one alone ---"
 cg="$CGROOT/brainwrt-ct/foo"; mkdir -p "$cg" "$RUNDIR"
