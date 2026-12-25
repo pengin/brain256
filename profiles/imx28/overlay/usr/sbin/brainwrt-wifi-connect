@@ -7,39 +7,42 @@
 # hub の背後で enumerate された後にだけ存在する。
 set -e
 
+# テストで差し替えるための変数。実機では既定値のまま使う。
+SYS_NET="${SYS_NET:-/sys/class/net}"
+RUN_DIR="${RUN_DIR:-/var/run}"
+
 usage() {
 	echo "usage: $0 <ssid> <psk>" >&2
 	exit 1
 }
 
-escape_wpa_value() {
-	value=$1
-	# wpa_supplicant の quoted value では制御文字を許可しない。バックスラッシュ
-	# と二重引用符だけをエスケープし、SSID/PSK の通常の UTF-8 や空白は残す。
-	if printf '%s' "$value" | grep -q '[[:cntrl:]]'; then
+# wpa_supplicant は "..." の中のエスケープを解釈せず、最後の二重引用符までを
+# そのまま値として使う。バックスラッシュや二重引用符も書き換えずに渡すこと。
+# 設定の行を壊す制御文字（改行など）だけは断る。
+check_wpa_value() {
+	if printf '%s' "$1" | grep -q '[[:cntrl:]]' || [ "$(printf '%s' "$1" | wc -l)" -ne 0 ]; then
 		echo "SSID/PSK に制御文字は使用できません" >&2
 		exit 1
 	fi
-	printf '%s' "$value" | sed 's/[\\"]/\\&/g'
 }
 
 [ $# -eq 2 ] || usage
 SSID="$1"
 PSK="$2"
 IFACE=wlan0
-SSID_ESC=$(escape_wpa_value "$SSID")
-PSK_ESC=$(escape_wpa_value "$PSK")
+check_wpa_value "$SSID"
+check_wpa_value "$PSK"
 
-[ -d "/sys/class/net/$IFACE" ] || { echo "no $IFACE (dongle not enumerated? run brainwrt-usb-mode host first)" >&2; exit 1; }
+[ -d "$SYS_NET/$IFACE" ] || { echo "no $IFACE (dongle not enumerated? run brainwrt-usb-mode host first)" >&2; exit 1; }
 
 ip link set "$IFACE" up
 
-CONF="/var/run/wpa_supplicant-$IFACE.conf"
+CONF="$RUN_DIR/wpa_supplicant-$IFACE.conf"
 cat > "$CONF" <<EOF
 ctrl_interface=/var/run/wpa_supplicant
 network={
-	ssid="$SSID_ESC"
-	psk="$PSK_ESC"
+	ssid="$SSID"
+	psk="$PSK"
 }
 EOF
 chmod 600 "$CONF"
