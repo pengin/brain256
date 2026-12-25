@@ -36,7 +36,7 @@ esac
 EOF
 chmod +x "$WORK/bin/docker"
 
-build() { PATH="$WORK/bin:$PATH" TMPDIR="$WORK/tmp" sh "$WORK/repo/scripts/ct.sh" build demo >/dev/null 2>&1; }
+build() { PATH="$WORK/bin:$PATH" TMPDIR="$WORK/tmp" sh "$WORK/repo/scripts/ct.sh" build demo >"$WORK/log" 2>&1; }
 setup() {
     rm -rf "$B"; mkdir -p "$B/root/usr/bin"; : > "$CALLS"
     echo FROM > "$B/Dockerfile"; echo handwritten > "$B/root/usr/bin/run"
@@ -49,7 +49,8 @@ no_leftovers() {
 # 1. どちらの export が失敗しても、root/ は元のまま
 for c in built base; do
     setup
-    if FAIL_EXPORT=$c build; then fail "docker export ($c) の失敗を見逃した"; fi
+    # `FAIL_EXPORT=$c build` と書くと、macOS の sh では関数を抜けても値が残る。
+    if (export FAIL_EXPORT="$c"; build); then fail "docker export ($c) の失敗を見逃した"; fi
     [ "$(cat "$B/root/usr/bin/run" 2>/dev/null)" = handwritten ] || fail "$c の失敗で root/ が消えた"
     grep -qx "rm $c" "$CALLS" || fail "$c のコンテナが残っている"
     no_leftovers "$c の失敗"
@@ -57,7 +58,7 @@ done
 
 # 2. 成功したときは、差分だけの root/ に入れ替わる
 setup
-build || fail "build が失敗した"
+build || { cat "$WORK/log"; fail "build が失敗した"; }
 [ "$(cat "$B/root/usr/bin/app")" = new ] || fail "差分が root/ に入っていない"
 [ ! -e "$B/root/usr/bin/run" ] || fail "古い root/ の中身が残っている"
 [ ! -e "$B/root/etc/common" ] || fail "base と同じファイルが混ざっている"

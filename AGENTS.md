@@ -42,5 +42,9 @@ soft-float / 128MB RAM / SD ブート）向けに、OpenWrt ベースの最小 L
   — 12 本。macOS でそのまま走る。`sh tests/brainwrt-ct/test_*.sh` と書くと
   先頭の 1 本しか走らない
 - `cd registry && go test ./...`
+- CI は、シェルテストを Linux と macOS で（`tests.yml`）、レジストリのテストを
+  （`registry.yml`）毎回実行する。ビルドに関わるファイルを変えた PR では、
+  ImageBuilder と donor の両経路で SD イメージまで作り、`tests/check_sd_image.sh`
+  で中身を検査する（`rootfs.yml`、手動でも実行できる）。起動の確認は実機だけ
 - SD イメージの通しビルドには Docker と、OpenWrt などのダウンロードが必要で
   時間がかかる。安請け合いせず、走らせていないなら走らせていないと言うこと。
