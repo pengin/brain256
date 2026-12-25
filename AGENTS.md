@@ -36,7 +36,9 @@ soft-float / 128MB RAM / SD ブート）向けに、OpenWrt ベースの最小 L
 
 ## 検証
 
-- `sh tests/brainwrt-ct/test_*.sh` — 11 本。macOS でそのまま走る
+- `for t in tests/brainwrt-ct/test_*.sh; do sh "$t" || echo "FAILED: $t"; done`
+  — 12 本。macOS でそのまま走る。`sh tests/brainwrt-ct/test_*.sh` と書くと
+  先頭の 1 本しか走らない
 - `cd registry && go test ./...`
 - SD イメージの通しビルドには buildbrain 側のカーネルビルドが必要で時間が
   かかる。安請け合いせず、走らせていないなら走らせていないと言うこと。

@@ -313,11 +313,11 @@ cgroup、procfs、sysfs の仮想ファイルは、内容があっても `stat` 
 
 ### テスト
 
-ホスト上で、次の 11 本を実行できます。
+ホスト上で、次の 12 本を実行できます。
 
 ```sh
 for t in tests/brainwrt-ct/test_*.sh; do
-  sh "$t"
+  sh "$t" || echo "FAILED: $t"
 done
 ```
 
