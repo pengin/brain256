@@ -49,7 +49,8 @@ no_leftovers() {
 # 1. どちらの export が失敗しても、root/ は元のまま
 for c in built base; do
     setup
-    if FAIL_EXPORT=$c build; then fail "docker export ($c) の失敗を見逃した"; fi
+    # `FAIL_EXPORT=$c build` と書くと、macOS の sh では関数を抜けても値が残る。
+    if (export FAIL_EXPORT="$c"; build); then fail "docker export ($c) の失敗を見逃した"; fi
     [ "$(cat "$B/root/usr/bin/run" 2>/dev/null)" = handwritten ] || fail "$c の失敗で root/ が消えた"
     grep -qx "rm $c" "$CALLS" || fail "$c のコンテナが残っている"
     no_leftovers "$c の失敗"
