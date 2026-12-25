@@ -115,12 +115,14 @@ docker-test-dtb:
 # SD イメージは output/rootfs-$(PROFILE).tar を焼き込む。overlay を直した後に
 # rootfs を組み直さず docker-image を回すと、古い rootfs のイメージが黙って
 # 出来上がる（実際にやった）。profiles/ のほうが新しければ止める。
+# 種類は絞らない。シンボリックリンク（rc.d の自動起動）の変更はリンク自身の、
+# ファイルの削除は親ディレクトリの更新時刻にしか現れない。
 .PHONY: check-rootfs-fresh
 check-rootfs-fresh:
 	@test -f output/rootfs-$(PROFILE).tar || { \
 		echo "error: output/rootfs-$(PROFILE).tar がありません -- 先に 'make docker-rootfs-ib'" >&2; \
 		exit 1; }
-	@stale=$$(find profiles/$(PROFILE) -type f -newer output/rootfs-$(PROFILE).tar -print -quit); \
+	@stale=$$(find profiles/$(PROFILE) -newer output/rootfs-$(PROFILE).tar -print -quit); \
 	if [ -n "$$stale" ]; then \
 		echo "error: output/rootfs-$(PROFILE).tar より profiles/$(PROFILE) のほうが新しい" >&2; \
 		echo "       (例: $$stale)" >&2; \
