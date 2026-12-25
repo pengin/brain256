@@ -38,10 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # 取得スクリプトは、キャッシュがあっても毎回ハッシュを照合する。
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: cache
           key: downloads-${{ matrix.route }}-${{ hashFiles('Makefile', 'scripts/fetch_*.sh', 'profiles/imx28/artifacts.sha256') }}
@@ -68,7 +68,7 @@ jobs:
         if: matrix.route == 'imagebuilder'
         run: sh tests/test_data_grow_disabled.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: rootfs-imx28-${{ matrix.route }}
