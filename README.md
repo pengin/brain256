@@ -43,7 +43,7 @@ brain256
 
 - **rootfs の保存先**: rootfs のツリーは Linux ファイルシステム上に置きます。macOS では Makefile が作成する Docker の名前付きボリューム `brainwrt-rootfs` を利用します。
 - **ネットワーク**: 初回は Docker Hub、OpenWrt のダウンロードサイト、binfmt 用イメージへ接続できる必要があります。ImageBuilder や Docker イメージをキャッシュ済みなら、一部の手順はオフラインでも実行できます。
-- **ディスク空き容量**: SD イメージ作成ではデフォルトの設定で 4 GiB のイメージファイルを生成します。Docker イメージと OpenWrt のキャッシュも作るため、これより多くの空き容量が必要です。
+- **ディスク空き容量**: SD イメージ作成ではデフォルトの設定で 2 GiB のイメージファイルを生成します。Docker イメージと OpenWrt のキャッシュも作るため、これより多くの空き容量が必要です。
 
 超クイックスタート（ビルドせずに動かす）
 ----------------
@@ -51,7 +51,7 @@ brain256
 ビルド済みの SD イメージを [リリース](https://github.com/pengin/brain256/releases) に置いてあります。まず動く状態を見たい場合は、こちらが最短です。Docker も OpenWrt ImageBuilder も要りません。
 
 1. リリースから `brain256-sd-<日付>.zip` をダウンロードし、展開して `brainwrt-sd.img` を取り出します。
-2. 2GB 以上の Micro SD カードへ書き込みます。Raspberry Pi Imager や balenaEtcher でも、`dd` でも構いません。
+2. 4GB 以上の Micro SD カードへ書き込みます。Raspberry Pi Imager や balenaEtcher でも、`dd` でも構いません。
 
    ```sh
    # macOS の例。diskN は必ず diskutil list で確認してください。
@@ -165,7 +165,7 @@ make fetch-boot docker-image BRAIN_MODELS="sh3"
 
 ### データ領域（p3）の大きさ
 
-`/data` になる p3 の大きさは、イメージのサイズ（`IMG_SIZE_M`、既定 4096 MB）から boot と rootfs を引いた残りです。SD カードがそれより大きくても、**p3 は自動では広がりません**。
+`/data` になる p3 の大きさは、イメージのサイズ（`IMG_SIZE_M`、既定 2048 MiB）から boot と rootfs を引いた残りです。SD カードがそれより大きくても、**p3 は自動では広がりません**。
 
 パーティションを拡張するための `brainwrt-data-grow` は同梱していますが、ユーザーの指示があるまでは動きません。このサービスは MBR を書き換えたあと、新しいサイズをカーネルに読ませるために自分で再起動し、予告なく再起動が起きると故障を疑うことになるためです。実機で広げたくなったら、明示的に有効化してください。
 
