@@ -8,7 +8,7 @@
 
 - 対象モデルは `Makefile` の既定値 `BRAIN_MODELS=sh1 sh2 sh3 sh4 sh5 sh6 sh7`、すなわち PW-SH1 から PW-SH7 です。ただし筆者が実機で確認しているのは PW-SH3 のみです。
 - rootfs は OpenWrt 24.10.7 系の `mxs` / `arm_arm926ej-s` をベースにします。パッケージ管理には `opkg` を使います。
-- カーネル、U-Boot、BrainLILO は、brain-hackers が公開しているビルド済みの配布物を取得して使います（`make fetch-kernel` / `make fetch-boot`）。このリポジトリでは変更しません。
+- カーネル、U-Boot、BrainLILO は、ビルド済みの配布物を取得して使います（`make fetch-kernel` / `make fetch-boot`）。U-Boot と BrainLILO は brain-hackers が、カーネルは本リポジトリが公開しているものです。
 - デバイス上のバンドルは `/data/apps/<name>/` に置きます。
 - `brainwrt-ct` は通常の Docker デーモンではありません。イメージを常駐管理するのではなく、各バンドルのディレクトリを直接起動します。
 - 以下の例で `<device>` はデバイスの IP アドレス、`<registry-host>` はレジストリを実行するホスト PC の名前または IP アドレスです。
@@ -87,8 +87,8 @@ autostart="0"
 | キー | 必須 / 既定値 | 内容 |
 |---|---|---|
 | `exec` | 必須 | コンテナ内で起動する実行ファイル。`up` はこの値をそのまま実行します。 |
-| `mem_max` | 省略時は制限なし | `memory.max` の上限。バイト数、`K`、`M`、`G` を指定します。 |
-| `cpu_max` | 省略時は制限なし | CPU の上限。`50%` のように割合で指定します。 |
+| `mem_max` | 省略時は制限なし | `memory.max` の上限。バイト数か、`K`、`M`、`G` を付けた整数で指定します（例: `32M`）。 |
+| `cpu_max` | 省略時は制限なし | CPU の上限。`50%` のように整数の割合で指定します。 |
 | `devices` | 省略時は指定なし | jail に渡すデバイスを空白区切りで指定します。各値は `ujail -w` に渡されます。 |
 | `seccomp` | `default` | `none` または `default` はフィルターなし。それ以外の値は `ujail -S` に渡されます。 |
 | `hostname` | バンドル名 | コンテナ内のホスト名です。 |
@@ -115,7 +115,7 @@ brainwrt-ct pull <name> [version]
 
 | コマンド | 動作 |
 |---|---|
-| `up` | overlayfs をマウントし、cgroup を作成してから `ujail` で起動します。 |
+| `up` | overlayfs をマウントし、cgroup を作成してから `ujail` で起動します。起動中のバンドルにはエラーを返します。 |
 | `down` | プロセスを停止し、overlayfs、cgroup、PID ファイルを片付けます。 |
 | `list` | 登録済みバンドルの状態、プロセス数、メモリ使用量、CPU 使用量を一覧表示します。 |
 | `top` | 起動中バンドルの CPU 使用率とメモリ使用率を表示します。間隔の既定値は 1 秒です。 |
@@ -150,9 +150,9 @@ list / top / logs で確認
 プロセス停止 → マウント解除 → cgroup と PID ファイルを削除
 ```
 
-`down` は `cgroup.kill` が利用できる場合はそれを使い、利用できない場合は cgroup 内のプロセスを個別に停止します。その後、マウント解除と cgroup の削除を行います。コンソールやアクティブな仮想端末を使うバンドルに備え、`brainwrt-kdreset` と `brainwrt-vtreset` も呼び出します。これらのリセットに失敗しても、`down` 自体は失敗させません。
+`down` は `cgroup.kill` が利用できる場合はそれを使い、利用できない場合は cgroup 内のプロセスを個別に停止します。その後、マウント解除と cgroup の削除を行います。コンソールやアクティブな仮想端末を使うバンドルに備え、`brainwrt-kdreset` と `brainwrt-vtreset` も呼び出します。ただし、画面用のデバイス（`/dev/tty0` や `/dev/fb0` など）を `devices` に指定した別のバンドルが起動中で、止めるバンドル自身は指定していない場合は、画面を奪わないよう呼び出しません。これらのリセットに失敗しても、`down` 自体は失敗させません。一方、ファイルが使用中などの理由でマウントを解除できないときは、エラーを返します。
 
-アプリが自分で終了し、`down` が呼ばれない場合に備えて、`up` は後始末用の監視処理を起動します。監視処理は cgroup のプロセス登録を確認してから、cgroup が空になった時点で `down` 相当の処理を実行します。登録を一度も確認できなかった場合は誤った後始末を避けるため何もしません。
+アプリが自分で終了し、`down` が呼ばれない場合に備えて、`up` は後始末用の監視処理を起動します。監視処理は、起動したプロセスが終了して cgroup も空になった時点で `down` 相当の処理を実行します。その前に `down` された場合や、起動し直された場合は何もしません。
 
 ### 6.2 自動起動
 
@@ -160,7 +160,7 @@ list / top / logs で確認
 
 ### 6.3 `pull` による更新
 
-`pull` は一時ディレクトリへ展開し、`manifest.conf` を含むバンドルとして検証してから既存のバンドルを入れ替えます。取得や検証に失敗した場合は既存のバンドルを残します。入れ替え後の `up` は手動で実行してください。
+`pull` は一時ディレクトリへ展開し、`manifest.conf` を含むバンドルとして検証してから既存のバンドルを入れ替えます。取得や検証に失敗した場合や、既存のバンドルを停止できない場合は、既存のバンドルを残します。ダウンロードした tar は `/data/apps/` に一時的に置き、終わったら消します（`TMPDIR` を指定した場合はその場所）。入れ替え後の `up` は手動で実行してください。
 
 ## 7. 隔離とリソース制限
 
@@ -306,6 +306,7 @@ cgroup、procfs、sysfs の仮想ファイルは、内容があっても `stat` 
 | `BRAINWRT_CT_APPS` | `/data/apps` | バンドルの置き場を変更します。 |
 | `BRAINWRT_CT_CGROOT` | `/sys/fs/cgroup` | cgroup のルートを変更します。テストでは偽のツリーを指定します。 |
 | `BRAINWRT_CT_RUN` | `/var/run/brainwrt-ct` | PID ファイルの置き場を変更します。 |
+| `BRAINWRT_CT_MOUNTS` | `/proc/mounts` | マウントの一覧を読む場所を変更します。テスト用です。 |
 | `BRAINWRT_CT_REGISTRY_URL` | なし | `pull` がアクセスするレジストリのベース URL です。 |
 | `BRAINWRT_CT_KDRESET` | `brainwrt-kdreset` | `down` 後に呼ぶコンソールリセットヘルパーを変更します。 |
 | `BRAINWRT_CT_VTRESET` | `brainwrt-vtreset` | `down` 後に呼ぶ仮想端末リセットヘルパーを変更します。 |
@@ -313,11 +314,11 @@ cgroup、procfs、sysfs の仮想ファイルは、内容があっても `stat` 
 
 ### テスト
 
-ホスト上で、次の 11 本を実行できます。
+ホスト上で、次の 12 本を実行できます。
 
 ```sh
 for t in tests/brainwrt-ct/test_*.sh; do
-  sh "$t"
+  sh "$t" || echo "FAILED: $t"
 done
 ```
 

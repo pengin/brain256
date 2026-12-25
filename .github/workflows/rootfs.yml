@@ -1,27 +1,76 @@
-# ドナーイメージ経由で Brain 向けの OpenWrt rootfs tarball を組む。
-# ImageBuilder 版(make docker-rootfs-ib)は Docker in Docker が要るので
-# ここでは回していない。
+# rootfs と SD イメージを、README の手順どおりに make で作り、中身を検査する。
+# 起動するかどうかは確かめられない（実機が要る）。
 name: rootfs
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/rootfs.yml'
+      - 'Dockerfile'
+      - 'Makefile'
+      - 'profiles/**'
+      - 'scripts/**'
+      - 'tests/check_sd_image.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rootfs-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  rootfs:
+  sd-image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 本の 3.2 と README のクイックスタート
+          - route: imagebuilder
+            fetch: fetch-ib
+            build: docker-rootfs-ib
+          # 本の 3.1
+          - route: donor
+            fetch: fetch
+            build: docker-rootfs
+    name: sd-image (${{ matrix.route }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      # 取得スクリプトは、キャッシュがあっても毎回ハッシュを照合する。
+      - uses: actions/cache@v5
+        with:
+          path: cache
+          key: downloads-${{ matrix.route }}-${{ hashFiles('Makefile', 'scripts/fetch_*.sh', 'profiles/imx28/artifacts.sha256') }}
 
       - name: Build builder image
         run: make docker-build
 
-      - name: Fetch donor OpenWrt image
-        run: make fetch
+      - name: Fetch kernel, bootloader and OpenWrt
+        run: make fetch-kernel fetch-boot ${{ matrix.fetch }}
 
       - name: Build rootfs tarball
-        run: make docker-rootfs
+        run: make ${{ matrix.build }}
 
-      - uses: actions/upload-artifact@v4
+      - name: Build SD image
+        run: make docker-image
+
+      - name: Check SD image
+        run: |
+          sudo apt-get update && sudo apt-get install -y mtools
+          tests/check_sd_image.sh
+
+      # donor 経路は resize2fs を ipk で同梱するため、このテストの対象外。
+      - name: Check brainwrt-data-grow in the rootfs
+        if: matrix.route == 'imagebuilder'
+        run: sh tests/test_data_grow_disabled.sh
+
+      - uses: actions/upload-artifact@v6
+        if: always()
         with:
-          name: rootfs-imx28
+          name: rootfs-imx28-${{ matrix.route }}
           path: output/rootfs-imx28.tar
+          if-no-files-found: ignore

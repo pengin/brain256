@@ -42,6 +42,18 @@ bad="$root/bad"; mkdir -p "$bad"; echo x > "$bad/nope"
 no ct install bar "$bad"
 [ -e "$APPS/bar" ] && { echo "bad install left dir behind"; fail=1; } || true
 
+echo "--- a failed install must not block a later, correct one ---"
+no ct install trunc "$root/no-such-file"
+[ -e "$APPS/trunc" ] && { echo "missing source left a dir behind"; fail=1; } || true
+head -c 200000 /dev/urandom > "$src/root/payload"
+tar -C "$src" -cf "$root/good.tar" manifest.conf root
+rm -f "$src/root/payload"
+head -c 100000 "$root/good.tar" > "$root/cut.tar"
+no ct install trunc "$root/cut.tar"
+[ -e "$APPS/trunc" ] && { echo "truncated tar left a dir behind"; fail=1; } || true
+must ct install trunc "$root/good.tar"
+must ct remove trunc
+
 echo "--- install tar with '..'-traversal member must be rejected, nothing extracted ---"
 evil_traversal="$root/evil-traversal.tar"
 python3 - "$evil_traversal" <<'PYEOF'
@@ -93,6 +105,12 @@ echo "--- enable when key absent appends it ---"
 printf 'exec="/x"\n' > "$APPS/foo/manifest.conf"   # autostart 行なし
 must ct enable foo
 grep -q '^autostart="1"' "$APPS/foo/manifest.conf" || { echo "enable did not append autostart"; fail=1; }
+
+echo "--- enable must not join the last line when it has no newline ---"
+printf 'exec="/x"' > "$APPS/foo/manifest.conf"
+must ct enable foo
+printf 'exec="/x"\nautostart="1"\n' | cmp -s - "$APPS/foo/manifest.conf" \
+  || { echo "enable broke the manifest:"; cat "$APPS/foo/manifest.conf"; fail=1; }
 
 echo "--- list shows registered foo as down/on ---"
 out=$(ct list); echo "$out"

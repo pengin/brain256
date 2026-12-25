@@ -127,6 +127,28 @@ func TestMaxLengthSegmentAccepted(t *testing.T) {
 	}
 }
 
+// TestVersionLengthLimit は、.tar を付けたファイル名が NAME_MAX に収まる version
+// だけを受け付け、それより長いものは I/O エラーではなく検証エラーになることを
+// 確認する。
+func TestVersionLengthLimit(t *testing.T) {
+	s := NewStorage(t.TempDir())
+	longest := strings.Repeat("v", 251)
+	if err := s.Put("webcam", longest, []byte("x")); err != nil {
+		t.Fatalf("Put(251-char version): %v", err)
+	}
+	if got, err := s.Get("webcam", "latest"); err != nil || string(got) != "x" {
+		t.Fatalf("Get(latest) = %q, %v", got, err)
+	}
+	tooLong := longest + "v"
+	var ve *validationError
+	if err := s.Put("webcam", tooLong, []byte("x")); !errors.As(err, &ve) {
+		t.Errorf("Put(252-char version): got %v (%T), want *validationError", err, err)
+	}
+	if _, err := s.Get("webcam", tooLong); !errors.As(err, &ve) {
+		t.Errorf("Get(252-char version): got %v (%T), want *validationError", err, err)
+	}
+}
+
 func TestPushingLiteralLatestVersionRejected(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStorage(dir)

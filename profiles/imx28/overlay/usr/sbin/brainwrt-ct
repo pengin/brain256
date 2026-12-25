@@ -11,6 +11,7 @@ DRY="${BRAINWRT_CT_DRYRUN:-0}"
 KDRESET="${BRAINWRT_CT_KDRESET:-brainwrt-kdreset}"
 VTRESET="${BRAINWRT_CT_VTRESET:-brainwrt-vtreset}"
 REAP_POLL="${BRAINWRT_CT_REAP_POLL:-1}"
+MOUNTS="${BRAINWRT_CT_MOUNTS:-/proc/mounts}"
 
 die() { echo "brainwrt-ct: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
@@ -31,18 +32,26 @@ cgset() { # cgset <file> <value>
   else printf '%s\n' "$2" > "$1" 2>/dev/null || echo "brainwrt-ct: warn: cannot set $1 (controller not delegated?)" >&2; fi
 }
 
+# 1 以上の 10 進整数だけを受け付ける。先頭の 0 は 8 進数と解釈されるので断る。
+is_count() { case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac; }
 to_bytes() { # 32M/512K/1G/整数 -> バイト
-  v=$1; n=${v%[KMGkmg]}; u=${v#$n}
+  v=$1; n=${v%[KMGkmg]}; u=${v#"$n"}
+  is_count "$n" || die "manifest: bad mem_max: $v (use bytes or K/M/G, e.g. 32M)"
   case "$u" in
     K|k) echo $((n*1024));; M|m) echo $((n*1024*1024));;
     G|g) echo $((n*1024*1024*1024));; "") echo "$n";;
-    *) die "bad size: $v";;
   esac
 }
 cpu_quota() { # "50%" -> "50000 100000"(period=100000us)
-  p=${1%\%}; echo "$((p*1000)) 100000"
+  p=${1%\%}
+  is_count "$p" || die "manifest: bad cpu_max: $1 (use a percentage, e.g. 50%)"
+  echo "$((p*1000)) 100000"
 }
-cgv() { cat "$1" 2>/dev/null; }   # cgroup ファイル読み(欠損時は空文字)
+# cgroup ファイルを読む補助関数。コントローラーが無効だったり、読む直前に
+# コンテナが終了したりすると、ファイルは無い。そのときは空文字を返して成功する
+#（失敗を返すと、代入した側が set -e で止まる）。
+cgv() { cat "$1" 2>/dev/null || true; }
+cg_pids() { c=$(grep -c '' "$1/cgroup.procs" 2>/dev/null) || true; echo "${c:-0}"; }
 human() { # bytes -> 0.44M など人間可読に; ""/max は "-"
   case "${1:-}" in ''|max) echo '-'; return;; esac
   awk -v b="$1" 'BEGIN{
@@ -52,8 +61,8 @@ human() { # bytes -> 0.44M など人間可読に; ""/max は "-"
     else                  printf "%.2fG", b/1073741824;
   }'
 }
-cpu_usage_usec() { awk '/^usage_usec/{print $2}' "$1/cpu.stat" 2>/dev/null; }
-cpu_stat_field() { awk -v k="$2" '$1==k{print $2}' "$1/cpu.stat" 2>/dev/null; }
+cpu_usage_usec() { awk '/^usage_usec/{print $2}' "$1/cpu.stat" 2>/dev/null || true; }
+cpu_stat_field() { awk -v k="$2" '$1==k{print $2}' "$1/cpu.stat" 2>/dev/null || true; }
 mf_val() { # mf_val <name> <key> : manifest から 1 値取得(key="v" / key=v 両対応)
   sed -n "s/^$2=\"\{0,1\}\([^\"]*\)\"\{0,1\}.*/\1/p" "$APPS/$1/manifest.conf" 2>/dev/null | head -1
 }
@@ -61,7 +70,41 @@ mf_val() { # mf_val <name> <key> : manifest から 1 値取得(key="v" / key=v �
 # 使えない。実際に 1 行（PID）読めるかで稼働判定する。
 has_procs() { [ -e "$1/cgroup.procs" ] && read -r _ < "$1/cgroup.procs" 2>/dev/null; }
 ct_up() { has_procs "$CGBASE/$1"; }
-ct_mounted() { grep -q " $APPS/$1/merged overlay " /proc/mounts 2>/dev/null; }
+ct_mounted() { grep -q " $APPS/$1/merged overlay " "$MOUNTS" 2>/dev/null; }
+# 終了したが親にまだ回収されていないプロセス（ゾンビ）は、kill -0 では生きて
+# 見えるので状態も確かめる。/proc がない環境（macOS でのテスト）では kill -0 だけ。
+pid_alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null
+}
+saved_pid() { cat "$RUN/$1.pid" 2>/dev/null || true; }
+# 起動した直後は、まだ cgroup に登録されていないことがある。PID ファイルも見る。
+ct_alive() {
+  ct_up "$1" && return 0
+  pid=$(saved_pid "$1"); [ -n "$pid" ] && pid_alive "$pid"
+}
+# merged を外す。過去の二重マウントが残っていても、すべて外れるまで繰り返す。
+ct_umount() {
+  if [ "$DRY" = 1 ]; then run umount "$APPS/$1/merged"; return 0; fi
+  while ct_mounted "$1"; do umount "$APPS/$1/merged" 2>/dev/null || return 1; done
+}
+
+# 画面（コンソール、仮想端末、フレームバッファ）を devices に指定しているか。
+# ttyS0 や ttyUSB0 などのシリアルは含めない。
+uses_screen() {
+  case " $(mf_val "$1" devices) " in
+    *" /dev/tty "*|*" /dev/tty"[0-9]*|*" /dev/console "*|*" /dev/fb"[0-9]*|*" /dev/dri"*) return 0 ;;
+  esac
+  return 1
+}
+# <name> 以外に、画面を使うバンドルが起動中か。
+screen_in_use_by_others() {
+  for c in "$CGBASE"/*/; do
+    other=$(basename "$c")
+    if [ "$other" != "$1" ] && ct_up "$other" && uses_screen "$other"; then return 0; fi
+  done
+  return 1
+}
 
 load_manifest() {
   name=$1; check_name "$name"; d="$APPS/$name"
@@ -101,6 +144,17 @@ load_manifest() {
 cmd_up() {
   name=$1; load_manifest "$name"; d="$APPS/$name"
   merged="$d/merged"; upper="$d/root"; work="$d/work"
+  # 制限値はマウントより前に変換する。コマンド置換の中の die は呼び出し元を
+  # 止めないので、代入の失敗を見て自分で抜ける。
+  mem_bytes=""; quota=""
+  if [ -n "$mem_max" ]; then mem_bytes=$(to_bytes "$mem_max") || exit 1; fi
+  if [ -n "$cpu_max" ]; then quota=$(cpu_quota "$cpu_max") || exit 1; fi
+  # 同じ upper/work の overlay を重ねると動作が保証されない。起動中なら断り、
+  # クラッシュ後にマウントだけが残っているときは、外してから始める。
+  if ct_alive "$name"; then die "already up: $name (run 'down $name' first)"; fi
+  if ct_mounted "$name"; then
+    ct_umount "$name" || die "stale overlay is still in use: $merged"
+  fi
   mkdir -p "$upper" "$work" "$merged"
   # overlay マウント
   run mount -t overlay overlay -o "lowerdir=/,upperdir=$upper,workdir=$work" "$merged"
@@ -111,8 +165,8 @@ cmd_up() {
   # 階層でも best-effort で有効化しておく（失敗しても down-grade して続行）。
   [ "$DRY" = 1 ] || echo "+memory +cpu" > "$CGROOT/cgroup.subtree_control" 2>/dev/null || true
   [ "$DRY" = 1 ] || echo "+memory +cpu" > "$CGBASE/cgroup.subtree_control" 2>/dev/null || true
-  [ -n "$mem_max" ] && cgset "$cg/memory.max" "$(to_bytes "$mem_max")"
-  [ -n "$cpu_max" ] && cgset "$cg/cpu.max" "$(cpu_quota "$cpu_max")"
+  [ -n "$mem_bytes" ] && cgset "$cg/memory.max" "$mem_bytes"
+  [ -n "$quota" ] && cgset "$cg/cpu.max" "$quota"
   # --- ujail コマンド組み立て(HWで要検証のフラグはこのブロックだけ) ---
   set -- ujail -R "$merged" -p -h "$hostname"
   [ "$seccomp" = none ] || [ "$seccomp" = default ] || set -- "$@" -S "$seccomp"
@@ -126,60 +180,78 @@ cmd_up() {
   mkdir -p "$RUN"
   setsid sh -c 'echo $$ > "$1/cgroup.procs"; shift; exec "$@"' _ "$cg" "$@" \
     >"$d/log" 2>&1 &
-  echo $! > "$RUN/$name.pid"
-  echo "brainwrt-ct: up $name (pid $(cat "$RUN/$name.pid"))"
+  child=$!
+  echo "$child" > "$RUN/$name.pid"
+  echo "brainwrt-ct: up $name (pid $child)"
   # Reaper。バンドル自身のプロセスが `ct down` ではなく自発的に終了した場合
   #（neovim の :q やゲーム内の終了など）、通常は後始末（overlay の unmount、
   # cgroup の削除、KD_TEXT/VT のリセット）を実行するものがいない。そのままでは、
   # 実機で neovim バンドルのコンソール占有時に見つかった問題と同じく、バンドルが
   # 残したコンソール／VT の状態が残ってしまう。
-  reap_on_exit "$name" "$cg" &
+  # 標準入出力は切り離す。つないだままだと、`up` の出力をパイプや $(...) で
+  # 受けた側が、コンテナの終了まで待たされる。関数呼び出しに直接リダイレクトを
+  # 付けると、ash は元の出力先を別の fd に控えて開いたままにするので、exec を使う。
+  ( exec </dev/null >/dev/null 2>&1; reap_on_exit "$name" "$cg" "$child" ) &
 }
 
-# cmd_up の一部として常駐ウォッチャを起動する。cgroup.procs をポーリングし、
-# プロセス登録待ちを固定回数だけ行ってから空になるのを待つ。登録待ち中の
-# `echo $$ > cgroup.procs` より前に「もう down している」と誤読するのを避ける。
-# 実際に登録→消滅を観測できた場合にのみ cmd_down を自動で呼ぶ。`ct down` と
-# 競合しても安全（cmd_down 自体が umount/rmdir など「既にない」状態を許容する
-# 冪等な作り）。ポーリング間隔は BRAINWRT_CT_REAP_POLL で上書き可能
-#（テストで実秒待ちを避けるため）。
-reap_on_exit() { # reap_on_exit <name> <cg>
-  rname=$1; rcg=$2
-  tries=0
-  while ! has_procs "$rcg" && [ "$tries" -lt 50 ]; do
-    sleep "$REAP_POLL"; tries=$((tries + 1))
+# cmd_up の一部として常駐ウォッチャを起動する。起動したプロセスが終了し、cgroup も
+# 空になるのを待って cmd_down を呼ぶ。cgroup への登録ではなく PID を見るのは、
+# ポーリングの間に終わった短命なプロセスも見逃さないため。
+#
+# PID ファイルは「どの起動のものか」の印を兼ねる。cmd_down は最初に PID ファイルを
+# 消し、次の up は新しい PID を書く。自分の PID でなくなっていたら、すでに後始末が
+# 済んでいるか、新しいコンテナが動いているので、何もせずに終わる。
+# ポーリング間隔は BRAINWRT_CT_REAP_POLL で上書き可能（テストで実秒待ちを避けるため）。
+reap_on_exit() { # reap_on_exit <name> <cg> <pid>
+  rname=$1; rcg=$2; rpid=$3
+  while [ "$(saved_pid "$rname")" = "$rpid" ]; do
+    if ! pid_alive "$rpid" && ! has_procs "$rcg"; then
+      cmd_down "$rname"
+      return 0
+    fi
+    sleep "$REAP_POLL"
   done
-  # 登録そのものが一度も観測できなかった場合（dry-run／テスト環境で cgroup が
-  # 実体を持たない、または起動が本当に壊れている場合）は何もしない。実際の終了
-  # に対する反応ではなく、無条件の後始末になってしまうため。
-  if has_procs "$rcg"; then
-    while has_procs "$rcg"; do sleep "$REAP_POLL"; done
-    cmd_down "$rname" >/dev/null 2>&1
-  fi
 }
 
 cmd_down() {
   name=$1; check_name "$name"; d="$APPS/$name"; cg="$CGBASE/$name"; merged="$d/merged"
+  # 前回の up の監視処理を先に引退させる（reap_on_exit 参照）。
+  run rm -f "$RUN/$name.pid"
   if [ -f "$cg/cgroup.kill" ]; then run sh -c "echo 1 > '$cg/cgroup.kill'"; else
     [ -f "$cg/cgroup.procs" ] && for p in $(cat "$cg/cgroup.procs" 2>/dev/null); do run kill "$p" 2>/dev/null || true; done
   fi
-  run umount "$merged" 2>/dev/null || true
+  # kill してからプロセスが消えるまでには間がある。残っていると umount も rmdir も
+  # 失敗するので、少しだけ待つ。
+  tries=0
+  while [ "$DRY" != 1 ] && has_procs "$cg" && [ "$tries" -lt 5 ]; do
+    sleep "$REAP_POLL"; tries=$((tries + 1))
+  done
+  unmounted=1
+  ct_umount "$name" || unmounted=0
   run rmdir "$cg" 2>/dev/null || true
-  run rm -f "$RUN/$name.pid"
   # 上で使った cgroup.kill は、存在する場合 cgroup 内の全プロセスへ捕捉不能な
   # SIGKILL を送る。そのためコンソールを KD_GRAPHICS にしたバンドル
   #（フレームバッファへ直接描画するバンドル）は自分の後始末を実行できず、
-  # tty が graphics mode のまま残る。ここで無条件にリセットする。コンソール
-  # モードに触れていないバンドルには無害な no-op とし、best-effort で実行して
-  # `down` 自体を失敗させない。
-  run "$KDRESET" 2>/dev/null || true
+  # tty が graphics mode のまま残る。ここでリセットする。コンソールモードに
+  # 触れていないバンドルには無害な no-op とし、best-effort で実行して `down`
+  # 自体を失敗させない。
+  #
+  # ただし、画面を使う別のバンドルが起動中なら、そのバンドルから画面を奪って
+  # しまう。止めるほうが画面を使うと宣言していなければ、リセットを省く。
   # アクティブ VT を tty1 から切り替えたバンドルにも同じ考え方を適用する
   #（キーボード入力でログインシェルと競合しないよう全画面 TUI が使う。
-  # profiles/imx28/tools/vtreset/vtreset.c 参照）。無条件に戻し、VT を切り替えて
-  # いないバンドルには無害な no-op とする。インタラクティブ用の vtreset に引数を
+  # profiles/imx28/tools/vtreset/vtreset.c 参照）。VT を切り替えていない
+  # バンドルには無害な no-op とする。インタラクティブ用の vtreset に引数を
   # 渡さない toggle ではなく明示的に "1" を渡すのは、現在どの VT が active でも
   # 確実に tty1 へ着地させる必要があるため。
-  run "$VTRESET" 1 2>/dev/null || true
+  if uses_screen "$name" || ! screen_in_use_by_others "$name"; then
+    run "$KDRESET" 2>/dev/null || true
+    run "$VTRESET" 1 2>/dev/null || true
+  fi
+  if [ "$unmounted" = 0 ]; then
+    echo "brainwrt-ct: cannot unmount $merged (still in use?)" >&2
+    return 1
+  fi
   echo "brainwrt-ct: down $name"
 }
 
@@ -196,7 +268,7 @@ cmd_list() {
     [ "$(mf_val "$n" autostart)" = 1 ] && auto=on || auto=off
     if ct_up "$n"; then
       st=up
-      pids=$(grep -c '' "$cg/cgroup.procs" 2>/dev/null || echo 0)
+      pids=$(cg_pids "$cg")
       cur=$(cgv "$cg/memory.current"); max=$(cgv "$cg/memory.max"); peak=$(cgv "$cg/memory.peak")
       u=$(cpu_usage_usec "$cg"); : "${u:=0}"
       cpus=$(awk -v u="$u" 'BEGIN{printf "%.1f", u/1000000}')
@@ -230,7 +302,7 @@ cmd_top() {
   printf '%-12s %-4s %-15s %-6s %s\n' NAME PIDS MEM/LIM MEM% CPU%
   while IFS='	' read -r n u0; do
     cg="$CGBASE/$n"
-    pids=$(grep -c '' "$cg/cgroup.procs" 2>/dev/null || echo 0)
+    pids=$(cg_pids "$cg")
     cur=$(cgv "$cg/memory.current"); max=$(cgv "$cg/memory.max")
     u1=$(cpu_usage_usec "$cg"); : "${u1:=0}"
     cpu=$(awk -v a="$u0" -v b="$u1" -v i="$interval" 'BEGIN{d=b-a; if(d<0)d=0; printf "%.1f", d/(i*1000000)*100}')
@@ -250,7 +322,8 @@ set_autostart() { # set_autostart <name> <0|1>
   if grep -q '^autostart=' "$f"; then
     sed 's/^autostart=.*/autostart="'"$val"'"/' "$f" > "$tmp"
   else
-    { cat "$f"; echo "autostart=\"$val\""; } > "$tmp"
+    # 末尾に改行がないと、最後の行とつながって manifest が壊れる。
+    { cat "$f"; [ -z "$(tail -c 1 "$f")" ] || echo; echo "autostart=\"$val\""; } > "$tmp"
   fi
   mv "$tmp" "$f"
 }
@@ -262,17 +335,20 @@ cmd_install() {
   name=${1:?"usage: install <name> <dir|tar>"}; check_name "$name"; src=${2:?"usage: install <name> <dir|tar>"}
   dst="$APPS/$name"
   [ -e "$dst" ] && die "already registered: $name (remove it first)"
+  [ -d "$src" ] || [ -f "$src" ] || die "no such source: $src"
+  # 展開前にメンバー名を検査し、絶対パス／`..` 要素を含むものを拒否する
+  #（BusyBox tar 自体は無害化するが、tar 実装依存にしない防御多重化）。
+  if [ -f "$src" ] && tar tf "$src" 2>/dev/null | grep -qE '(^/|(^|/)\.\.(/|$))'; then
+    die "unsafe tar member path (absolute or '..') in: $src"
+  fi
   run mkdir -p "$dst"
-  if [ -d "$src" ]; then run sh -c "cp -a \"$src/.\" \"$dst/\""
-  elif [ -f "$src" ]; then
-    # 展開前にメンバー名を検査し、絶対パス／`..` 要素を含むものを拒否する
-    #（BusyBox tar 自体は無害化するが、tar 実装依存にしない防御多重化）。
-    if tar tf "$src" 2>/dev/null | grep -qE '(^/|(^|/)\.\.(/|$))'; then
-      rm -rf "$dst"
-      die "unsafe tar member path (absolute or '..') in: $src"
-    fi
-    run tar xf "$src" -C "$dst"
-  else die "no such source: $src"; fi
+  # 途中で失敗したら登録先ごと消す。残すと壊れたまま登録済みになり、正しい
+  # バンドルで install し直しても「登録済み」として断られる。
+  if [ -d "$src" ]; then
+    run cp -a "$src/." "$dst/" || { rm -rf "$dst"; die "failed to copy: $src"; }
+  else
+    run tar xf "$src" -C "$dst" || { rm -rf "$dst"; die "failed to extract: $src"; }
+  fi
   [ "$DRY" = 1 ] || [ -f "$dst/manifest.conf" ] || { rm -rf "$dst"; die "invalid bundle (no manifest.conf): $src"; }
   echo "brainwrt-ct: installed $name"
 }
@@ -286,7 +362,8 @@ cmd_remove() {
     cmd_down "$name"
   fi
   # procs が死んでいても overlay が残っていれば剥がしてから削除(クラッシュ後の後始末)
-  ct_mounted "$name" && run umount "$d/merged" 2>/dev/null || true
+  # 外れないまま消すと、マウントの中まで削除が及び、バンドルが半端に壊れる。
+  ct_umount "$name" || die "cannot unmount $d/merged; $name was not removed"
   run rm -rf "$d"
   echo "brainwrt-ct: removed $name"
 }
@@ -304,9 +381,13 @@ cmd_pull() {
   esac
   need wget
   url="${BRAINWRT_CT_REGISTRY_URL:?"BRAINWRT_CT_REGISTRY_URL not set"}/bundles/$pull_name/$version"
+  # /tmp は RAM 上の tmpfs で、大きいバンドルが入らない。置き場と同じ SD カードに
+  # ダウンロードする。
+  dl_dir=${TMPDIR:-$APPS}
+  mkdir -p "$dl_dir"
   # 一時ファイル名に pull_name を含めない。レジストリが許可する最大長の
   # バンドル名でも、ファイル名自体が NAME_MAX を超えないようにする。
-  tmp=$(mktemp "${TMPDIR:-/tmp}/brainwrt-ct-pull-XXXXXX")
+  tmp=$(mktemp "$dl_dir/.brainwrt-ct-download-XXXXXX")
   staging=""
   # staging はまだ計算前（=空文字）のことがある。cmd_install 内の tar 展開失敗などで
   # trap がその状態で発火しても set -u で落ちないよう、先に初期化しておく。
@@ -333,7 +414,12 @@ cmd_pull() {
   # 以降は trap の cleanup 対象から外す。
   staging_cleanup=0
   if [ -d "$APPS/$pull_name" ]; then
-    cmd_down "$pull_name" 2>/dev/null || true
+    # 止められなければ、旧バンドルには触らずにやめる。まだ何も入れ替えていない
+    # ので、staging は残さずに片付ける。
+    if ! cmd_down "$pull_name"; then
+      staging_cleanup=1
+      die "pull: $pull_name is still in use; it was not replaced"
+    fi
     run rm -rf "$APPS/$pull_name"
   fi
   run mv "$APPS/$staging" "$APPS/$pull_name"

@@ -1,0 +1,50 @@
+# tests/ のシェルテスト。読者の環境に合わせて Linux と macOS の両方で走らせる。
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # 無いと SKIP になるテストがあるので、必要なツールを揃える。
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler rsync zip unzip
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install dtc
+
+      - name: Run tests
+        run: |
+          status=0
+          for t in tests/brainwrt-ct/test_*.sh tests/test_*.sh; do
+            echo "::group::$t"
+            rc=0
+            sh "$t" > "$RUNNER_TEMP/log" 2>&1 || rc=$?
+            cat "$RUNNER_TEMP/log"
+            echo "::endgroup::"
+            if [ "$rc" != 0 ]; then
+              echo "::error file=$t::FAILED: $t"
+              status=1
+            elif grep -q '^SKIP' "$RUNNER_TEMP/log"; then
+              echo "::error file=$t::SKIP されました: $t"
+              status=1
+            else
+              echo "ok $t"
+            fi
+          done
+          exit "$status"

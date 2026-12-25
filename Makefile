@@ -15,7 +15,9 @@ DTB_SRC_DIR?=/work/cache/kernel
 # p3=data(残り全部)。p3 はこのイメージのサイズまでしか無い。SD カードの実容量
 # まで広げる brainwrt-data-grow は既定で無効にしてある（実機で明示的に enable
 # する）。使うカードが大きいなら、ここを増やしておくのが手軽である。
-IMG_SIZE_M?=4096
+# 既定は 2048MiB(=2.15GB)。市販の「4GB」カードの実容量は 3.7GiB 程度しかなく、
+# 4096MiB(=4.29GB)では入らない。
+IMG_SIZE_M?=2048
 # 起動用 payload を作る Brain のモデル。既定で sh1-sh7 すべてを入れる。
 # BrainLILO は実機の型番から loader/gen3_N.bin を選ぶので、全モデルぶんを置いて
 # おけば 1 枚の SD をどの機種でも起動できる。増える容量は 7 MB ほどで、64 MB の
@@ -28,9 +30,12 @@ BRAIN_MODELS?=sh1 sh2 sh3 sh4 sh5 sh6 sh7
 export OPENWRT_VERSION?=24.10.7
 export OPENWRT_DONOR_PROFILE?=i2se_duckbill
 
+# donor 経路（docker-rootfs）に要るもの一式。donor イメージには resize2fs が
+# 入っていないので、build_rootfs.sh が同梱する ipk もここで取得する。
 .PHONY: fetch
 fetch:
 	./scripts/fetch_rootfs.sh
+	./scripts/fetch_data_grow_ipks.sh
 
 .PHONY: fetch-ib
 fetch-ib:
@@ -105,18 +110,19 @@ docker-test-dtb:
 		-v "$$PWD":/work -w /work $(DOCKER_IMAGE) \
 		bash -lc "sh tests/test_patch_dtb.sh"
 
-# rootfs tarball を output/work/rootfs へ展開し、fetch-kernel と fetch-boot が
-# 取得したカーネル・U-Boot・BrainLILO と組み合わせて SD イメージを作る。
+# rootfs tarball を展開し、fetch-kernel と fetch-boot が取得したカーネル・U-Boot・BrainLILO と組み合わせて SD イメージを作る。
 # コンパイルは一切行わないので、自前の brainwrt-builder で完結する。
 # SD イメージは output/rootfs-$(PROFILE).tar を焼き込む。overlay を直した後に
 # rootfs を組み直さず docker-image を回すと、古い rootfs のイメージが黙って
 # 出来上がる（実際にやった）。profiles/ のほうが新しければ止める。
+# 種類は絞らない。シンボリックリンク（rc.d の自動起動）の変更はリンク自身の、
+# ファイルの削除は親ディレクトリの更新時刻にしか現れない。
 .PHONY: check-rootfs-fresh
 check-rootfs-fresh:
 	@test -f output/rootfs-$(PROFILE).tar || { \
 		echo "error: output/rootfs-$(PROFILE).tar がありません -- 先に 'make docker-rootfs-ib'" >&2; \
 		exit 1; }
-	@stale=$$(find profiles/$(PROFILE) -type f -newer output/rootfs-$(PROFILE).tar -print -quit); \
+	@stale=$$(find profiles/$(PROFILE) -newer output/rootfs-$(PROFILE).tar -print -quit); \
 	if [ -n "$$stale" ]; then \
 		echo "error: output/rootfs-$(PROFILE).tar より profiles/$(PROFILE) のほうが新しい" >&2; \
 		echo "       (例: $$stale)" >&2; \
@@ -124,28 +130,28 @@ check-rootfs-fresh:
 		exit 1; \
 	fi
 
+# rootfs の展開先は、コンテナ自身のファイルシステム（/tmp/rootfs）である。/work は
+# bind mount なので、macOS ではデバイスノードや所有者が壊れる（docker-rootfs の
+# 説明を参照）。
 .PHONY: docker-image
 docker-image: check-rootfs-fresh docker-dtb docker-loop-clean
 	docker run --rm --platform linux/amd64 --privileged \
 		-e BRAIN_MODELS="$(BRAIN_MODELS)" \
 		-e BRAINWRT_VERSION="$(BRAINWRT_VERSION)" \
 		-v "$$PWD":/work -w /work $(DOCKER_IMAGE) \
-		bash -lc "rm -rf output/work/rootfs && mkdir -p output/work/rootfs && \
-			tar -xpf output/rootfs-$(PROFILE).tar -C output/work/rootfs && \
-			./scripts/build_image.sh output/work/rootfs sd_wrt.img $(IMG_SIZE_M)"
+		bash -lc "mkdir -p /tmp/rootfs && \
+			tar -xpf output/rootfs-$(PROFILE).tar -C /tmp/rootfs && \
+			./scripts/build_image.sh /tmp/rootfs sd_wrt.img $(IMG_SIZE_M)"
 
-# loop device は Docker Desktop VM 全体で共有される。kpartx を使うコンテナが
-# detach 前に終了すると残り、古い loop が 8 個あるだけで後続のイメージビルドが
-# すべて壊れるため、先に掃除する（ビルドを直列実行する場合だけ安全）。
 # 配布用の SD イメージを作って zip に固める。読者は「超クイックスタート」で
 # この成果物をダウンロードするだけで済む（README 参照）。
 #
-# 容量は 2048MiB(=2.15GB)。市販の「4GB」カードの実容量は 3.7GiB 程度しかなく、
-# 既定の 4096MiB(=4.29GB)では入らないため、リリース物はこの大きさで作る。
+# 容量は IMG_SIZE_M の指定に左右されないよう、ここで 2048MiB に固定する。
 # 大きなカードを活かしたい読者は brainwrt-data-grow を enable するか、
 # IMG_SIZE_M を上げて自分でビルドする。
 # カーネルのリリースと同じ形にそろえる。タグと zip 名は sd-<version> で、
 # イメージ内の /brainwrt_version にも同じ文字列を書き込む。
+# 公開するものは .github/workflows/sd-release.yml が作る（版は起動時に指定する）。
 SD_RELEASE_VERSION?=2026-08-13
 SD_RELEASE_SIZE_M?=2048
 
@@ -162,10 +168,15 @@ sd-release:
 	@cd output && (sha256sum brain256-sd-$(SD_RELEASE_VERSION).zip 2>/dev/null \
 		|| shasum -a 256 brain256-sd-$(SD_RELEASE_VERSION).zip)
 
+# loop device はホスト（macOS では Docker Desktop VM）全体で共有される。kpartx を
+# 使うコンテナが detach 前に終了すると残り、古い loop が 8 個あるだけで後続の
+# イメージビルドがすべて壊れるため、先に掃除する。外すのは本リポジトリの
+# ビルドが作ったものだけである（ビルドを直列実行する場合だけ安全）。
 .PHONY: docker-loop-clean
 docker-loop-clean:
-	docker run --rm --platform linux/amd64 --privileged $(DOCKER_IMAGE) \
-		bash -c "dmsetup remove_all 2>/dev/null; losetup -D 2>/dev/null; true"
+	docker run --rm --platform linux/amd64 --privileged \
+		-v "$$PWD":/work -w /work $(DOCKER_IMAGE) \
+		sh ./scripts/clean_loops.sh
 
 .PHONY: docker-volume-create
 docker-volume-create:

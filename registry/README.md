@@ -132,7 +132,7 @@ curl http://<registry-host>:8080/bundles/webcam/v2 -o webcam-v2.tar
 `{name}` と `{version}` には、次の条件があります。
 
 - 使用できる文字は英数字、`.`、`_`、`-` です。
-- 長さは 255 バイト以下です。
+- 長さは、`{name}` が 255 バイト以下、`{version}` が 251 バイト以下です（保存時に `.tar` が付くため）。
 - 空文字、`.`、`..` は指定できません。
 - `PUT` の `{version}` に `latest` は指定できません。`latest` は取得時の予約語です。
 

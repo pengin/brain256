@@ -35,6 +35,12 @@ var validSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // HTTP 400 として拒否する。
 const maxSegmentLength = 255
 
+const tarSuffix = ".tar"
+
+// maxVersionLength は version の上限。<version>.tar というファイル名で保存する
+// ため、NAME_MAX から拡張子の分を引く。
+const maxVersionLength = maxSegmentLength - len(tarSuffix)
+
 // validateSegment は name/version のパスセグメントがファイルシステムの構成要素
 // として安全に使えるかを確認する。空でないこと、文字種が限定されていること、
 // "." や ".." そのものではないこと、長すぎないことを検査する。
@@ -47,6 +53,18 @@ func validateSegment(s string) error {
 	}
 	if len(s) > maxSegmentLength {
 		return newValidationError("segment too long (%d bytes, max %d)", len(s), maxSegmentLength)
+	}
+	return nil
+}
+
+// validateVersion は、validateSegment の条件に加えて、拡張子を付けたファイル名が
+// 長すぎないことを確認する。
+func validateVersion(s string) error {
+	if err := validateSegment(s); err != nil {
+		return err
+	}
+	if len(s) > maxVersionLength {
+		return newValidationError("version too long (%d bytes, max %d)", len(s), maxVersionLength)
 	}
 	return nil
 }
@@ -67,7 +85,7 @@ func (s *Storage) bundleDir(name string) string {
 }
 
 func (s *Storage) tarPath(name, version string) string {
-	return filepath.Join(s.bundleDir(name), version+".tar")
+	return filepath.Join(s.bundleDir(name), version+tarSuffix)
 }
 
 func (s *Storage) latestPath(name string) string {
@@ -80,7 +98,7 @@ func (s *Storage) Put(name, version string, data []byte) error {
 	if err := validateSegment(name); err != nil {
 		return err
 	}
-	if err := validateSegment(version); err != nil {
+	if err := validateVersion(version); err != nil {
 		return err
 	}
 	if version == "latest" {
@@ -106,7 +124,7 @@ func (s *Storage) Get(name, version string) ([]byte, error) {
 	if err := validateSegment(name); err != nil {
 		return nil, err
 	}
-	if err := validateSegment(version); err != nil {
+	if err := validateVersion(version); err != nil {
 		return nil, err
 	}
 	if version == "latest" {
@@ -122,7 +140,7 @@ func (s *Storage) Get(name, version string) ([]byte, error) {
 		// パスを組み立てる前に、Put と同じ制約で再検証する。通常は
 		// Put が必ず検証済みの値を書き込むが、手動編集や破損時にも
 		// データディレクトリの外へ解決しないようにする。
-		if err := validateSegment(version); err != nil {
+		if err := validateVersion(version); err != nil {
 			return nil, errors.New("invalid latest pointer")
 		}
 	}
@@ -183,8 +201,8 @@ func (s *Storage) listVersions(name string) ([]string, error) {
 		if e.IsDir() {
 			continue
 		}
-		if strings.HasSuffix(e.Name(), ".tar") {
-			versions = append(versions, strings.TrimSuffix(e.Name(), ".tar"))
+		if strings.HasSuffix(e.Name(), tarSuffix) {
+			versions = append(versions, strings.TrimSuffix(e.Name(), tarSuffix))
 		}
 	}
 	sort.Strings(versions)

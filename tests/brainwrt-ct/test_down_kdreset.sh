@@ -54,6 +54,25 @@ mkdir -p "$cg"
 must ct down foo
 [ "$(wc -l < "$KDRESET_CALLS_FILE" | tr -d "[:space:]")" = 1 ] || { echo "kdreset not called exactly once (cgroup.procs case)"; fail=1; }
 
+echo "--- down must not take the screen from another running bundle ---"
+calls() { wc -l < "$KDRESET_CALLS_FILE" | tr -d "[:space:]"; }
+tui="$CGROOT/brainwrt-ct/tui"; mkdir -p "$APPS/tui" "$tui"
+echo 1411 > "$tui/cgroup.procs"
+for case in '/dev/fb0:0' '/dev/input/event0 /dev/tty2:0' '/dev/ttyUSB0:1' '/dev/video0:1' ':1'; do
+  printf 'exec="/x"\ndevices="%s"\n' "${case%:*}" > "$APPS/tui/manifest.conf"
+  : > "$KDRESET_CALLS_FILE"
+  must ct down foo
+  [ "$(calls)" = "${case##*:}" ] || { echo "reset called $(calls) times while tui uses '${case%:*}'"; fail=1; }
+done
+
+echo "--- a bundle that uses the screen itself always resets it ---"
+printf 'exec="/x"\ndevices="/dev/fb0"\n' > "$APPS/tui/manifest.conf"
+printf 'exec="/x"\ndevices="/dev/tty2"\n' > "$APPS/foo/manifest.conf"
+: > "$KDRESET_CALLS_FILE"
+must ct down foo
+[ "$(calls)" = 1 ] || { echo "reset skipped for a bundle that uses the screen"; fail=1; }
+rm -rf "$tui"
+
 echo "--- down succeeds even if kdreset itself fails ---"
 export KDRESET_EXIT=1
 : > "$KDRESET_CALLS_FILE"
