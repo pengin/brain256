@@ -5,39 +5,57 @@
 # 挿すだけではなく usb-role-switch クラスで明示的に設定する。
 set -e
 
+# テストで差し替えるための変数。実機では既定値のまま使う。
+USB_ROLE_DIR="${USB_ROLE_DIR:-/sys/class/usb_role}"
+SYS_NET="${SYS_NET:-/sys/class/net}"
+RUN_DIR="${RUN_DIR:-/var/run}"
+
 usage() {
 	echo "usage: $0 host|device" >&2
 	exit 1
 }
 
+# host role で常駐させた udhcpc（brainwrt-wifi-connect のものも含む）を止める。
+# netifd が使う udhcpc-<iface>.pid とは別の名前にして、そちらには触らない。
+stop_udhcpc() {
+	for f in "$RUN_DIR"/brainwrt-udhcpc-*.pid; do
+		[ -f "$f" ] || continue
+		kill "$(cat "$f")" 2>/dev/null || true
+		rm -f "$f"
+	done
+}
+
 [ $# -eq 1 ] || usage
 
-SW=$(ls /sys/class/usb_role 2>/dev/null | head -n1)
+SW=$(ls "$USB_ROLE_DIR" 2>/dev/null | head -n1)
 [ -n "$SW" ] || { echo "no usb_role_switch device (check usb-role-switch in DT / CONFIG_USB_ROLE_SWITCH)" >&2; exit 1; }
 
 case "$1" in
 host)
-	echo host > "/sys/class/usb_role/$SW/role"
+	stop_udhcpc
+	echo host > "$USB_ROLE_DIR/$SW/role"
 		# hub の背後にある USB-Ethernet dongle の enumerate と bind を待つ
 		#（cdc_ncm/r8152/asix はいずれも ethX として登録される）。その後 DHCP を
 		# 実行する。usb0 を device role から離した後のネットワーク経路である。
 	IFACE=""
 	i=0
 	while [ $i -lt 10 ]; do
-		IFACE=$(cd /sys/class/net 2>/dev/null && ls -d eth* 2>/dev/null | head -n1)
+		IFACE=$(cd "$SYS_NET" 2>/dev/null && ls -d eth* 2>/dev/null | head -n1)
 		[ -n "$IFACE" ] && break
 		sleep 1
 		i=$((i + 1))
 	done
 	if [ -n "$IFACE" ]; then
 		ip link set "$IFACE" up
-		udhcpc -i "$IFACE" -n -q -s /usr/share/udhcpc/brainwrt-host.script || echo "udhcpc on $IFACE failed" >&2
+		# アドレスを取得すると常駐し、期限が来る前にリースを更新する。
+		udhcpc -i "$IFACE" -n -p "$RUN_DIR/brainwrt-udhcpc-$IFACE.pid" -s /usr/share/udhcpc/brainwrt-host.script || echo "udhcpc on $IFACE failed" >&2
 	else
 		echo "no ethX appeared after 10s (nothing plugged into the hub, or unsupported adapter)" >&2
 	fi
 	;;
 device)
-	echo device > "/sys/class/usb_role/$SW/role"
+	stop_udhcpc
+	echo device > "$USB_ROLE_DIR/$SW/role"
 	sleep 1
 	UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
 	G=/sys/kernel/config/usb_gadget/brainwrt
@@ -50,4 +68,4 @@ device)
 	;;
 esac
 
-cat "/sys/class/usb_role/$SW/role"
+cat "$USB_ROLE_DIR/$SW/role"
