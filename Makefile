@@ -134,9 +134,6 @@ docker-image: check-rootfs-fresh docker-dtb docker-loop-clean
 			tar -xpf output/rootfs-$(PROFILE).tar -C output/work/rootfs && \
 			./scripts/build_image.sh output/work/rootfs sd_wrt.img $(IMG_SIZE_M)"
 
-# loop device は Docker Desktop VM 全体で共有される。kpartx を使うコンテナが
-# detach 前に終了すると残り、古い loop が 8 個あるだけで後続のイメージビルドが
-# すべて壊れるため、先に掃除する（ビルドを直列実行する場合だけ安全）。
 # 配布用の SD イメージを作って zip に固める。読者は「超クイックスタート」で
 # この成果物をダウンロードするだけで済む（README 参照）。
 #
@@ -162,10 +159,15 @@ sd-release:
 	@cd output && (sha256sum brain256-sd-$(SD_RELEASE_VERSION).zip 2>/dev/null \
 		|| shasum -a 256 brain256-sd-$(SD_RELEASE_VERSION).zip)
 
+# loop device はホスト（macOS では Docker Desktop VM）全体で共有される。kpartx を
+# 使うコンテナが detach 前に終了すると残り、古い loop が 8 個あるだけで後続の
+# イメージビルドがすべて壊れるため、先に掃除する。外すのは本リポジトリの
+# ビルドが作ったものだけである（ビルドを直列実行する場合だけ安全）。
 .PHONY: docker-loop-clean
 docker-loop-clean:
-	docker run --rm --platform linux/amd64 --privileged $(DOCKER_IMAGE) \
-		bash -c "dmsetup remove_all 2>/dev/null; losetup -D 2>/dev/null; true"
+	docker run --rm --platform linux/amd64 --privileged \
+		-v "$$PWD":/work -w /work $(DOCKER_IMAGE) \
+		sh ./scripts/clean_loops.sh
 
 .PHONY: docker-volume-create
 docker-volume-create:
