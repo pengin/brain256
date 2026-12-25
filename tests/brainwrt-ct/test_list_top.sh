@@ -53,5 +53,18 @@ chk "$out" "1.4%"   top
 # idle は cgroup がない（=停止）ので top には出ない。
 echo "$out" | grep -qF "idle" && { echo "idle should NOT appear in top"; fail=1; } || true
 
+# memory コントローラーが無く cpu.stat も読めないコンテナがあっても、残りの行まで
+# 表示する。名前は webcam より前に並ぶものにする。
+mkdir -p "$APPS/bare" "$CGB/bare"
+printf 'exec="/x"\n' > "$APPS/bare/manifest.conf"
+echo 1500 > "$CGB/bare/cgroup.procs"
+for cmd in list top; do
+  out=$(env BRAINWRT_CT_APPS="$APPS" BRAINWRT_CT_CGROOT="$root/cg" "$CT" "$cmd") \
+    || { echo "$cmd failed when cgroup files are missing"; fail=1; }
+  chk "$out" "bare" "$cmd (missing stats)"
+  chk "$out" "-/-" "$cmd (missing stats)"
+  chk "$out" "webcam" "$cmd (missing stats)"
+done
+
 [ "$fail" = 0 ] && echo PASS || { echo FAIL; exit 1; }
 rm -rf "$root"
