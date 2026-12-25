@@ -257,8 +257,12 @@ brainwrt-ct up webcam
 rootfs や実機を用意せず、ホスト PC の POSIX sh だけでコンテナ基盤を確認できます。
 
 ```sh
-sh tests/brainwrt-ct/test_*.sh     # 11 本。実機もカーネル機能も必要としない
-cd registry && go test ./...
+# 12 本。実機もカーネル機能も必要としない
+for t in tests/brainwrt-ct/test_*.sh; do
+  sh "$t" || echo "FAILED: $t"
+done
+
+(cd registry && go test ./...)
 ```
 
 ライセンス

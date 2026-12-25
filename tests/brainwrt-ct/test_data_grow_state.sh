@@ -44,9 +44,23 @@ if [ "$OPKG_INSTALLS_RESIZE2FS" = 1 ]; then
 fi
 exit 1
 EOF
-chmod +x "$stub/reboot" "$stub/resize2fs" "$stub/opkg"
+# logger はホストの syslog へ書かないよう、何もしないスタブにする。
+printf '#!/bin/sh\nexit 0\n' > "$stub/logger"
+chmod +x "$stub/reboot" "$stub/resize2fs" "$stub/opkg" "$stub/logger"
 export STUB_DIR="$stub"
-PATH="$stub:$PATH"
+# case6 と case7 は resize2fs のスタブを消して「未導入」を作る。ホストの PATH を
+# 残すと、e2fsprogs が入った Linux では本物が見つかって「導入済み」になる。必要な
+# コマンドだけを置いたディレクトリを使い、ホストの PATH は見せない。リンクでは
+# なく元の PATH で呼び直すのは、PATH から実体を探す shim でも動くようにするため。
+tools="$stub/tools"
+mkdir "$tools"
+for c in cat chmod cmp dd grep rm sleep tr; do
+    printf '#!/bin/sh\nPATH="$HOST_PATH" exec %s "$@"\n' "$c" > "$tools/$c"
+done
+chmod +x "$tools"/*
+ln -s "$(command -v sh)" "$tools/sh"
+export HOST_PATH="$PATH"
+PATH="$stub:$tools"
 export PATH
 export REBOOT_DELAY=0
 
