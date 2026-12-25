@@ -47,7 +47,11 @@ cpu_quota() { # "50%" -> "50000 100000"(period=100000us)
   is_count "$p" || die "manifest: bad cpu_max: $1 (use a percentage, e.g. 50%)"
   echo "$((p*1000)) 100000"
 }
-cgv() { cat "$1" 2>/dev/null; }   # cgroup ファイル読み(欠損時は空文字)
+# cgroup ファイルを読む補助関数。コントローラーが無効だったり、読む直前に
+# コンテナが終了したりすると、ファイルは無い。そのときは空文字を返して成功する
+#（失敗を返すと、代入した側が set -e で止まる）。
+cgv() { cat "$1" 2>/dev/null || true; }
+cg_pids() { c=$(grep -c '' "$1/cgroup.procs" 2>/dev/null) || true; echo "${c:-0}"; }
 human() { # bytes -> 0.44M など人間可読に; ""/max は "-"
   case "${1:-}" in ''|max) echo '-'; return;; esac
   awk -v b="$1" 'BEGIN{
@@ -57,8 +61,8 @@ human() { # bytes -> 0.44M など人間可読に; ""/max は "-"
     else                  printf "%.2fG", b/1073741824;
   }'
 }
-cpu_usage_usec() { awk '/^usage_usec/{print $2}' "$1/cpu.stat" 2>/dev/null; }
-cpu_stat_field() { awk -v k="$2" '$1==k{print $2}' "$1/cpu.stat" 2>/dev/null; }
+cpu_usage_usec() { awk '/^usage_usec/{print $2}' "$1/cpu.stat" 2>/dev/null || true; }
+cpu_stat_field() { awk -v k="$2" '$1==k{print $2}' "$1/cpu.stat" 2>/dev/null || true; }
 mf_val() { # mf_val <name> <key> : manifest から 1 値取得(key="v" / key=v 両対応)
   sed -n "s/^$2=\"\{0,1\}\([^\"]*\)\"\{0,1\}.*/\1/p" "$APPS/$1/manifest.conf" 2>/dev/null | head -1
 }
@@ -242,7 +246,7 @@ cmd_list() {
     [ "$(mf_val "$n" autostart)" = 1 ] && auto=on || auto=off
     if ct_up "$n"; then
       st=up
-      pids=$(grep -c '' "$cg/cgroup.procs" 2>/dev/null || echo 0)
+      pids=$(cg_pids "$cg")
       cur=$(cgv "$cg/memory.current"); max=$(cgv "$cg/memory.max"); peak=$(cgv "$cg/memory.peak")
       u=$(cpu_usage_usec "$cg"); : "${u:=0}"
       cpus=$(awk -v u="$u" 'BEGIN{printf "%.1f", u/1000000}')
@@ -276,7 +280,7 @@ cmd_top() {
   printf '%-12s %-4s %-15s %-6s %s\n' NAME PIDS MEM/LIM MEM% CPU%
   while IFS='	' read -r n u0; do
     cg="$CGBASE/$n"
-    pids=$(grep -c '' "$cg/cgroup.procs" 2>/dev/null || echo 0)
+    pids=$(cg_pids "$cg")
     cur=$(cgv "$cg/memory.current"); max=$(cgv "$cg/memory.max")
     u1=$(cpu_usage_usec "$cg"); : "${u1:=0}"
     cpu=$(awk -v a="$u0" -v b="$u1" -v i="$interval" 'BEGIN{d=b-a; if(d<0)d=0; printf "%.1f", d/(i*1000000)*100}')
