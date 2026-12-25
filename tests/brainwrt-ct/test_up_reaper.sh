@@ -21,12 +21,22 @@ stub=$(mktemp -d)
 fail=0
 must() { "$@" || { echo "FAILED: $*"; fail=1; }; }
 
-# mount: overlay マウントは何もせず成功したことにする
+# mount / umount: 実際のマウントはせず、/proc/mounts に見立てたファイルを
+# 1 行増減させる。二重マウントが残らないことも、この行数で確かめる。
+export FAKE_MOUNTS="$root/mounts"
+: > "$FAKE_MOUNTS"
 cat > "$stub/mount" << 'EOF'
 #!/bin/sh
-exit 0
+for last; do :; done
+echo "overlay $last overlay rw 0 0" >> "$FAKE_MOUNTS"
 EOF
-chmod +x "$stub/mount"
+cat > "$stub/umount" << 'EOF'
+#!/bin/sh
+grep -q " $1 " "$FAKE_MOUNTS" || exit 1
+sed '$d' "$FAKE_MOUNTS" > "$FAKE_MOUNTS.new" && mv "$FAKE_MOUNTS.new" "$FAKE_MOUNTS"
+EOF
+chmod +x "$stub/mount" "$stub/umount"
+mounts() { wc -l < "$FAKE_MOUNTS" | tr -d '[:space:]'; }
 
 # setsid: macOS にはないコマンドなのでスタブする（セッション分離自体は
 # このテストの検証対象ではなく、引数をそのまま exec するだけ）。
@@ -88,7 +98,7 @@ RUNDIR="$root/run"
 ct() {
   env PATH="$stub:$PATH" \
       BRAINWRT_CT_APPS="$APPS" BRAINWRT_CT_CGROOT="$CGROOT" \
-      BRAINWRT_CT_RUN="$RUNDIR" \
+      BRAINWRT_CT_RUN="$RUNDIR" BRAINWRT_CT_MOUNTS="$FAKE_MOUNTS" \
       BRAINWRT_CT_KDRESET="$KDRESET_NAME" BRAINWRT_CT_REAP_POLL=0.2 \
       FAKE_CGROUP_PROCS="$CGROOT/brainwrt-ct/foo/cgroup.procs" \
       "$CT" "$@"
@@ -115,7 +125,7 @@ done
 # 検証していない既存の割り切り）。kdreset が呼ばれたことを、cmd_down が実際に走った
 # ことの十分な証拠として扱う。
 [ -s "$KDRESET_CALLS_FILE" ] || { echo "reaper never called cmd_down (kdreset not invoked)"; fail=1; }
-mount | grep -q "$APPS/foo/merged" && { echo "overlay still mounted after auto-teardown"; fail=1; } || true
+[ "$(mounts)" = 0 ] || { echo "overlay still mounted after auto-teardown"; fail=1; }
 
 echo "--- up + explicit down racing the reaper is still safe (idempotent) ---"
 : > "$KDRESET_CALLS_FILE"
@@ -130,6 +140,28 @@ while [ ! -s "$KDRESET_CALLS_FILE" ]; do
   sleep 0.1 2>/dev/null || sleep 1
 done
 [ -s "$KDRESET_CALLS_FILE" ] || { echo "kdreset not called in racing-down scenario"; fail=1; }
+
+echo "--- up while already up must fail and leave the running one alone ---"
+cg="$CGROOT/brainwrt-ct/foo"; mkdir -p "$cg" "$RUNDIR"
+: > "$FAKE_MOUNTS"
+echo "overlay $APPS/foo/merged overlay rw 0 0" > "$FAKE_MOUNTS"
+echo 1411 > "$cg/cgroup.procs"; echo 1411 > "$RUNDIR/foo.pid"
+if ct up foo 2>/dev/null; then echo "second up should fail"; fail=1; fi
+[ "$(mounts)" = 1 ] || { echo "second up changed the mounts"; fail=1; }
+[ "$(cat "$RUNDIR/foo.pid")" = 1411 ] || { echo "second up overwrote the pid file"; fail=1; }
+
+echo "--- up before the process is registered in the cgroup must fail too ---"
+: > "$cg/cgroup.procs"; echo $$ > "$RUNDIR/foo.pid"
+if ct up foo 2>/dev/null; then echo "up right after up should fail"; fail=1; fi
+[ "$(mounts)" = 1 ] || { echo "up right after up changed the mounts"; fail=1; }
+
+echo "--- up after a crash clears the stale (even doubled) mounts first ---"
+rm -f "$RUNDIR/foo.pid"
+echo "overlay $APPS/foo/merged overlay rw 0 0" >> "$FAKE_MOUNTS"
+must ct up foo
+[ "$(mounts)" = 1 ] || { echo "stale mounts were not cleared: $(mounts)"; fail=1; }
+must ct down foo
+[ "$(mounts)" = 0 ] || { echo "mount left after down"; fail=1; }
 
 [ "$fail" = 0 ] && echo PASS || { echo FAIL; exit 1; }
 rm -rf "$root" "$stub"
