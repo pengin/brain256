@@ -28,9 +28,12 @@ BRAIN_MODELS?=sh1 sh2 sh3 sh4 sh5 sh6 sh7
 export OPENWRT_VERSION?=24.10.7
 export OPENWRT_DONOR_PROFILE?=i2se_duckbill
 
+# donor 経路（docker-rootfs）に要るもの一式。donor イメージには resize2fs が
+# 入っていないので、build_rootfs.sh が同梱する ipk もここで取得する。
 .PHONY: fetch
 fetch:
 	./scripts/fetch_rootfs.sh
+	./scripts/fetch_data_grow_ipks.sh
 
 .PHONY: fetch-ib
 fetch-ib:
