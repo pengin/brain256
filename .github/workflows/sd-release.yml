@@ -1,0 +1,107 @@
+# 配布用の SD イメージを作り、下書きのリリースにする（メンテナ用）。
+#
+# 公開はしない。下書きの zip を実機で確かめてから、GitHub のリリース画面で公開する。
+# タグは公開したときに、ビルド元のコミットに付く。
+#
+# このファイルなどを変えた PR では、リリースを作らずにビルドだけを確かめる。
+name: sd-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版（例: 2026-08-13。同じ日の 2 つ目は 2026-08-13-2）'
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/sd-release.yml'
+      - '.github/sd-release-notes.md'
+
+permissions:
+  contents: read
+
+env:
+  # PR では実在しない版を使う。
+  VERSION: ${{ inputs.version || '0000-00-00' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check version
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$ ]]; then
+            echo "::error::版は YYYY-MM-DD か YYYY-MM-DD-N で指定してください"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/sd-$VERSION" >/dev/null; then
+            echo "::error::sd-$VERSION は公開済みです"
+            exit 1
+          fi
+
+      # output/ を先に作っておく。コンテナに作らせると root の所有になり、ホスト側で
+      # zip を作れない。
+      - name: Build rootfs and SD image
+        run: |
+          mkdir -p output
+          make docker-build fetch-kernel fetch-boot fetch-ib docker-rootfs-ib
+          make sd-release SD_RELEASE_VERSION="$VERSION"
+
+      # 配るものそのものを確かめるため、zip から取り出したイメージを検査する。
+      - name: Check the zipped image
+        run: |
+          sudo apt-get update && sudo apt-get install -y mtools
+          unzip -q "output/brain256-sd-$VERSION.zip" -d "$RUNNER_TEMP/zip"
+          img="$RUNNER_TEMP/zip/brainwrt-sd.img"
+          tests/check_sd_image.sh "$img"
+          got=$(mtype -i "$img@@1M" ::/brainwrt_version | tr -d '\r\n')
+          [ "$got" = "sd-$VERSION" ] || { echo "::error::brainwrt_version が $got です"; exit 1; }
+
+      - name: Write release notes
+        run: |
+          sum=$(sha256sum "output/brain256-sd-$VERSION.zip" | cut -d' ' -f1)
+          sed "s/@VERSION@/$VERSION/g; s/@SHA256@/$sum/; s/@COMMIT@/$GITHUB_SHA/" \
+            .github/sd-release-notes.md > output/notes.md
+          if grep -n '@[A-Z0-9]*@' output/notes.md; then
+            echo "::error::置き換えていない項目があります"
+            exit 1
+          fi
+          cat output/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sd-release
+          path: |
+            output/brain256-sd-*.zip
+            output/notes.md
+          compression-level: 0
+          retention-days: 7
+
+  # 書き込み権限は、リリースを作るこのジョブにだけ渡す。
+  draft:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: sd-release
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "sd-$VERSION" >/dev/null 2>&1; then
+            echo "::error::sd-$VERSION のリリース（下書きを含む）がすでにあります"
+            exit 1
+          fi
+          gh release create "sd-$VERSION" "brain256-sd-$VERSION.zip" --draft \
+            --target "$GITHUB_SHA" --notes-file notes.md \
+            --title "brainwrt (brain256) SD image ($VERSION)"
