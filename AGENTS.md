@@ -28,11 +28,13 @@ soft-float / 128MB RAM / SD ブート）向けに、OpenWrt ベースの最小 L
 - rootfs のツリーは Linux ファイルシステム上に置くこと。macOS では Docker の
   named volume（`brainwrt-rootfs`）を使う。APFS の bind mount はデバイス
   ノードと setuid ビットを黙って壊す。
-- カーネル、U-Boot、BrainLILO は brain-hackers が公開しているビルド済みの
-  配布物を `make fetch-kernel` / `make fetch-boot` で取得する。ソースからは
-  ビルドしない。期待ハッシュは `profiles/imx28/artifacts.sha256`。
-- 対象モデルは `Makefile` の `BRAIN_MODELS`（既定 `sh3`。手元の実機が
-  PW-SH3 のみのため）。
+- カーネル、U-Boot、BrainLILO はビルド済みの配布物を `make fetch-kernel` /
+  `make fetch-boot` で取得し、読者にソースからビルドさせない。U-Boot と
+  BrainLILO は brain-hackers の、カーネルは本リポジトリのリリースを使う（上流の
+  カーネルには `CONFIG_OVERLAY_FS` などがなく `brainwrt-ct` が動かないため）。
+  期待ハッシュは `profiles/imx28/artifacts.sha256`。
+- 対象モデルは `Makefile` の `BRAIN_MODELS`（既定 `sh1`〜`sh7`）。作者の手元に
+  ある実機は PW-SH3 のみ。
 
 ## 検証
 
@@ -40,5 +42,5 @@ soft-float / 128MB RAM / SD ブート）向けに、OpenWrt ベースの最小 L
   — 12 本。macOS でそのまま走る。`sh tests/brainwrt-ct/test_*.sh` と書くと
   先頭の 1 本しか走らない
 - `cd registry && go test ./...`
-- SD イメージの通しビルドには buildbrain 側のカーネルビルドが必要で時間が
-  かかる。安請け合いせず、走らせていないなら走らせていないと言うこと。
+- SD イメージの通しビルドには Docker と、OpenWrt などのダウンロードが必要で
+  時間がかかる。安請け合いせず、走らせていないなら走らせていないと言うこと。

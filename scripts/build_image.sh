@@ -19,7 +19,7 @@
 #   （a7200/a7400 は配布物が揃わないため本リポジトリでは扱わない）
 #
 # カーネル（zImage）とモデルごとの DTB は linux-brain（6.1.70）由来のもので、
-# scripts/fetch_kernel.sh が buildbrain のリリースから取得する。本の 3.2 参照。
+# scripts/fetch_kernel.sh が本リポジトリのリリースから取得する。本の 3.2 参照。
 set -uex -o pipefail
 
 show_help() {

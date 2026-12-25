@@ -8,7 +8,7 @@
 
 - 対象モデルは `Makefile` の既定値 `BRAIN_MODELS=sh1 sh2 sh3 sh4 sh5 sh6 sh7`、すなわち PW-SH1 から PW-SH7 です。ただし筆者が実機で確認しているのは PW-SH3 のみです。
 - rootfs は OpenWrt 24.10.7 系の `mxs` / `arm_arm926ej-s` をベースにします。パッケージ管理には `opkg` を使います。
-- カーネル、U-Boot、BrainLILO は、brain-hackers が公開しているビルド済みの配布物を取得して使います（`make fetch-kernel` / `make fetch-boot`）。このリポジトリでは変更しません。
+- カーネル、U-Boot、BrainLILO は、ビルド済みの配布物を取得して使います（`make fetch-kernel` / `make fetch-boot`）。U-Boot と BrainLILO は brain-hackers が、カーネルは本リポジトリが公開しているものです。
 - デバイス上のバンドルは `/data/apps/<name>/` に置きます。
 - `brainwrt-ct` は通常の Docker デーモンではありません。イメージを常駐管理するのではなく、各バンドルのディレクトリを直接起動します。
 - 以下の例で `<device>` はデバイスの IP アドレス、`<registry-host>` はレジストリを実行するホスト PC の名前または IP アドレスです。
