@@ -89,6 +89,23 @@ ct_umount() {
   while ct_mounted "$1"; do umount "$APPS/$1/merged" 2>/dev/null || return 1; done
 }
 
+# 画面（コンソール、仮想端末、フレームバッファ）を devices に指定しているか。
+# ttyS0 や ttyUSB0 などのシリアルは含めない。
+uses_screen() {
+  case " $(mf_val "$1" devices) " in
+    *" /dev/tty "*|*" /dev/tty"[0-9]*|*" /dev/console "*|*" /dev/fb"[0-9]*|*" /dev/dri"*) return 0 ;;
+  esac
+  return 1
+}
+# <name> 以外に、画面を使うバンドルが起動中か。
+screen_in_use_by_others() {
+  for c in "$CGBASE"/*/; do
+    other=$(basename "$c")
+    if [ "$other" != "$1" ] && ct_up "$other" && uses_screen "$other"; then return 0; fi
+  done
+  return 1
+}
+
 load_manifest() {
   name=$1; check_name "$name"; d="$APPS/$name"
   [ -f "$d/manifest.conf" ] || die "no manifest: $d/manifest.conf"
@@ -215,17 +232,22 @@ cmd_down() {
   # 上で使った cgroup.kill は、存在する場合 cgroup 内の全プロセスへ捕捉不能な
   # SIGKILL を送る。そのためコンソールを KD_GRAPHICS にしたバンドル
   #（フレームバッファへ直接描画するバンドル）は自分の後始末を実行できず、
-  # tty が graphics mode のまま残る。ここで無条件にリセットする。コンソール
-  # モードに触れていないバンドルには無害な no-op とし、best-effort で実行して
-  # `down` 自体を失敗させない。
-  run "$KDRESET" 2>/dev/null || true
+  # tty が graphics mode のまま残る。ここでリセットする。コンソールモードに
+  # 触れていないバンドルには無害な no-op とし、best-effort で実行して `down`
+  # 自体を失敗させない。
+  #
+  # ただし、画面を使う別のバンドルが起動中なら、そのバンドルから画面を奪って
+  # しまう。止めるほうが画面を使うと宣言していなければ、リセットを省く。
   # アクティブ VT を tty1 から切り替えたバンドルにも同じ考え方を適用する
   #（キーボード入力でログインシェルと競合しないよう全画面 TUI が使う。
-  # profiles/imx28/tools/vtreset/vtreset.c 参照）。無条件に戻し、VT を切り替えて
-  # いないバンドルには無害な no-op とする。インタラクティブ用の vtreset に引数を
+  # profiles/imx28/tools/vtreset/vtreset.c 参照）。VT を切り替えていない
+  # バンドルには無害な no-op とする。インタラクティブ用の vtreset に引数を
   # 渡さない toggle ではなく明示的に "1" を渡すのは、現在どの VT が active でも
   # 確実に tty1 へ着地させる必要があるため。
-  run "$VTRESET" 1 2>/dev/null || true
+  if uses_screen "$name" || ! screen_in_use_by_others "$name"; then
+    run "$KDRESET" 2>/dev/null || true
+    run "$VTRESET" 1 2>/dev/null || true
+  fi
   if [ "$unmounted" = 0 ]; then
     echo "brainwrt-ct: cannot unmount $merged (still in use?)" >&2
     return 1
