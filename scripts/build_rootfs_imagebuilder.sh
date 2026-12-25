@@ -43,15 +43,16 @@ BINDIR=${IB_DIR}/bin/targets/mxs/generic
 if ls ${BINDIR}/*rootfs.tar.gz >/dev/null 2>&1; then
     bsdtar -xpzf ${BINDIR}/*rootfs.tar.gz -C "${ROOTFS}"
 else
+    # ファイル名は clean_loops.sh が後始末の対象を見分けるのに使う。
     WORKIMG=$(mktemp -d)
-    gunzip -c ${BINDIR}/*-${DONOR}-ext4-sdcard.img.gz > "${WORKIMG}/img"
-    KPARTX_OUTPUT=$(kpartx -av "${WORKIMG}/img")
+    gunzip -c ${BINDIR}/*-${DONOR}-ext4-sdcard.img.gz > "${WORKIMG}/brainwrt-ib.img"
+    KPARTX_OUTPUT=$(kpartx -av "${WORKIMG}/brainwrt-ib.img")
     LOOPDEV=$(echo "${KPARTX_OUTPUT}" | sed -n 's/^add map \(loop[0-9]*\)p.*/\1/p' | head -n1)
     mkdir -p "${WORKIMG}/p2"
     mount -o ro "/dev/mapper/${LOOPDEV}p2" "${WORKIMG}/p2"
     rsync -a "${WORKIMG}/p2/" "${ROOTFS}/"
     umount "${WORKIMG}/p2"
-    kpartx -d "${WORKIMG}/img"
+    kpartx -d "${WORKIMG}/brainwrt-ib.img"
     rm -rf "${WORKIMG}"
 fi
 
