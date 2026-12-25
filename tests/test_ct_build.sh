@@ -36,7 +36,7 @@ esac
 EOF
 chmod +x "$WORK/bin/docker"
 
-build() { PATH="$WORK/bin:$PATH" TMPDIR="$WORK/tmp" sh "$WORK/repo/scripts/ct.sh" build demo >"$WORK/log" 2>&1; }
+build() { PATH="$WORK/bin:$PATH" TMPDIR="$WORK/tmp" sh -x "$WORK/repo/scripts/ct.sh" build demo >"$WORK/log" 2>&1; }
 setup() {
     rm -rf "$B"; mkdir -p "$B/root/usr/bin"; : > "$CALLS"
     echo FROM > "$B/Dockerfile"; echo handwritten > "$B/root/usr/bin/run"
