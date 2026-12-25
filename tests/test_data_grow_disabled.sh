@@ -33,6 +33,13 @@ for s in brainwrt-data brainwrt-gadget; do
         || fail "${s} の自動起動リンクが消えている"
 done
 
+# 有効にしたときの順番。rc.d は辞書順に実行される。/data のマウントより後、
+# コンテナの起動より前でなければならない。
+link() { echo "S$(sed -n 's/^START=//p' "$INITD/$1")$1"; }
+want="$(link brainwrt-data) $(link brainwrt-data-grow) $(link brainwrt-ct)"
+got=$(printf '%s\n' $want | LC_ALL=C sort | tr '\n' ' ')
+[ "$got" = "$want " ] || fail "有効にしたときの実行順が違う ($got)"
+
 # 4. 出来上がった rootfs でも無効である。
 #    overlay から消すだけでは足りない。OpenWrt の ImageBuilder は rootfs を
 #    仕上げるときに /etc/init.d/ 配下の rc.common スクリプトをすべて enable する
