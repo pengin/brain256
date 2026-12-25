@@ -63,7 +63,7 @@ grep -q 'kpartx -av "${WORK}/brainwrt-donor.img"' "$REPO/scripts/build_rootfs.sh
     || fail "build_rootfs.sh のイメージ名が clean_loops.sh と合っていない"
 grep -q 'kpartx -av "${WORKIMG}/brainwrt-ib.img"' "$REPO/scripts/build_rootfs_imagebuilder.sh" \
     || fail "build_rootfs_imagebuilder.sh のイメージ名が clean_loops.sh と合っていない"
-grep -q 'build_image.sh output/work/rootfs sd_wrt.img' "$REPO/Makefile" \
+grep -q 'build_image.sh /tmp/rootfs sd_wrt.img' "$REPO/Makefile" \
     || fail "Makefile のイメージ名が clean_loops.sh と合っていない"
 
 echo "PASS: test_clean_loops.sh"

@@ -110,8 +110,7 @@ docker-test-dtb:
 		-v "$$PWD":/work -w /work $(DOCKER_IMAGE) \
 		bash -lc "sh tests/test_patch_dtb.sh"
 
-# rootfs tarball を output/work/rootfs へ展開し、fetch-kernel と fetch-boot が
-# 取得したカーネル・U-Boot・BrainLILO と組み合わせて SD イメージを作る。
+# rootfs tarball を展開し、fetch-kernel と fetch-boot が取得したカーネル・U-Boot・BrainLILO と組み合わせて SD イメージを作る。
 # コンパイルは一切行わないので、自前の brainwrt-builder で完結する。
 # SD イメージは output/rootfs-$(PROFILE).tar を焼き込む。overlay を直した後に
 # rootfs を組み直さず docker-image を回すと、古い rootfs のイメージが黙って
@@ -129,15 +128,18 @@ check-rootfs-fresh:
 		exit 1; \
 	fi
 
+# rootfs の展開先は、コンテナ自身のファイルシステム（/tmp/rootfs）である。/work は
+# bind mount なので、macOS ではデバイスノードや所有者が壊れる（docker-rootfs の
+# 説明を参照）。
 .PHONY: docker-image
 docker-image: check-rootfs-fresh docker-dtb docker-loop-clean
 	docker run --rm --platform linux/amd64 --privileged \
 		-e BRAIN_MODELS="$(BRAIN_MODELS)" \
 		-e BRAINWRT_VERSION="$(BRAINWRT_VERSION)" \
 		-v "$$PWD":/work -w /work $(DOCKER_IMAGE) \
-		bash -lc "rm -rf output/work/rootfs && mkdir -p output/work/rootfs && \
-			tar -xpf output/rootfs-$(PROFILE).tar -C output/work/rootfs && \
-			./scripts/build_image.sh output/work/rootfs sd_wrt.img $(IMG_SIZE_M)"
+		bash -lc "mkdir -p /tmp/rootfs && \
+			tar -xpf output/rootfs-$(PROFILE).tar -C /tmp/rootfs && \
+			./scripts/build_image.sh /tmp/rootfs sd_wrt.img $(IMG_SIZE_M)"
 
 # 配布用の SD イメージを作って zip に固める。読者は「超クイックスタート」で
 # この成果物をダウンロードするだけで済む（README 参照）。
