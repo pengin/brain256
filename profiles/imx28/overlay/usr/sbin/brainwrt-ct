@@ -67,10 +67,17 @@ mf_val() { # mf_val <name> <key> : manifest から 1 値取得(key="v" / key=v �
 has_procs() { [ -e "$1/cgroup.procs" ] && read -r _ < "$1/cgroup.procs" 2>/dev/null; }
 ct_up() { has_procs "$CGBASE/$1"; }
 ct_mounted() { grep -q " $APPS/$1/merged overlay " "$MOUNTS" 2>/dev/null; }
+# 終了したが親にまだ回収されていないプロセス（ゾンビ）は、kill -0 では生きて
+# 見えるので状態も確かめる。/proc がない環境（macOS でのテスト）では kill -0 だけ。
+pid_alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null
+}
+saved_pid() { cat "$RUN/$1.pid" 2>/dev/null || true; }
 # 起動した直後は、まだ cgroup に登録されていないことがある。PID ファイルも見る。
 ct_alive() {
   ct_up "$1" && return 0
-  pid=$(cat "$RUN/$1.pid" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  pid=$(saved_pid "$1"); [ -n "$pid" ] && pid_alive "$pid"
 }
 # merged を外す。過去の二重マウントが残っていても、すべて外れるまで繰り返す。
 ct_umount() {
@@ -152,46 +159,48 @@ cmd_up() {
   mkdir -p "$RUN"
   setsid sh -c 'echo $$ > "$1/cgroup.procs"; shift; exec "$@"' _ "$cg" "$@" \
     >"$d/log" 2>&1 &
-  echo $! > "$RUN/$name.pid"
-  echo "brainwrt-ct: up $name (pid $(cat "$RUN/$name.pid"))"
+  child=$!
+  echo "$child" > "$RUN/$name.pid"
+  echo "brainwrt-ct: up $name (pid $child)"
   # Reaper。バンドル自身のプロセスが `ct down` ではなく自発的に終了した場合
   #（neovim の :q やゲーム内の終了など）、通常は後始末（overlay の unmount、
   # cgroup の削除、KD_TEXT/VT のリセット）を実行するものがいない。そのままでは、
   # 実機で neovim バンドルのコンソール占有時に見つかった問題と同じく、バンドルが
   # 残したコンソール／VT の状態が残ってしまう。
-  reap_on_exit "$name" "$cg" &
+  # 標準入出力は切り離す。つないだままだと、`up` の出力をパイプや $(...) で
+  # 受けた側が、コンテナの終了まで待たされる。関数呼び出しに直接リダイレクトを
+  # 付けると、ash は元の出力先を別の fd に控えて開いたままにするので、exec を使う。
+  ( exec </dev/null >/dev/null 2>&1; reap_on_exit "$name" "$cg" "$child" ) &
 }
 
-# cmd_up の一部として常駐ウォッチャを起動する。cgroup.procs をポーリングし、
-# プロセス登録待ちを固定回数だけ行ってから空になるのを待つ。登録待ち中の
-# `echo $$ > cgroup.procs` より前に「もう down している」と誤読するのを避ける。
-# 実際に登録→消滅を観測できた場合にのみ cmd_down を自動で呼ぶ。`ct down` と
-# 競合しても安全（cmd_down 自体が umount/rmdir など「既にない」状態を許容する
-# 冪等な作り）。ポーリング間隔は BRAINWRT_CT_REAP_POLL で上書き可能
-#（テストで実秒待ちを避けるため）。
-reap_on_exit() { # reap_on_exit <name> <cg>
-  rname=$1; rcg=$2
-  tries=0
-  while ! has_procs "$rcg" && [ "$tries" -lt 50 ]; do
-    sleep "$REAP_POLL"; tries=$((tries + 1))
+# cmd_up の一部として常駐ウォッチャを起動する。起動したプロセスが終了し、cgroup も
+# 空になるのを待って cmd_down を呼ぶ。cgroup への登録ではなく PID を見るのは、
+# ポーリングの間に終わった短命なプロセスも見逃さないため。
+#
+# PID ファイルは「どの起動のものか」の印を兼ねる。cmd_down は最初に PID ファイルを
+# 消し、次の up は新しい PID を書く。自分の PID でなくなっていたら、すでに後始末が
+# 済んでいるか、新しいコンテナが動いているので、何もせずに終わる。
+# ポーリング間隔は BRAINWRT_CT_REAP_POLL で上書き可能（テストで実秒待ちを避けるため）。
+reap_on_exit() { # reap_on_exit <name> <cg> <pid>
+  rname=$1; rcg=$2; rpid=$3
+  while [ "$(saved_pid "$rname")" = "$rpid" ]; do
+    if ! pid_alive "$rpid" && ! has_procs "$rcg"; then
+      cmd_down "$rname"
+      return 0
+    fi
+    sleep "$REAP_POLL"
   done
-  # 登録そのものが一度も観測できなかった場合（dry-run／テスト環境で cgroup が
-  # 実体を持たない、または起動が本当に壊れている場合）は何もしない。実際の終了
-  # に対する反応ではなく、無条件の後始末になってしまうため。
-  if has_procs "$rcg"; then
-    while has_procs "$rcg"; do sleep "$REAP_POLL"; done
-    cmd_down "$rname" >/dev/null 2>&1
-  fi
 }
 
 cmd_down() {
   name=$1; check_name "$name"; d="$APPS/$name"; cg="$CGBASE/$name"; merged="$d/merged"
+  # 前回の up の監視処理を先に引退させる（reap_on_exit 参照）。
+  run rm -f "$RUN/$name.pid"
   if [ -f "$cg/cgroup.kill" ]; then run sh -c "echo 1 > '$cg/cgroup.kill'"; else
     [ -f "$cg/cgroup.procs" ] && for p in $(cat "$cg/cgroup.procs" 2>/dev/null); do run kill "$p" 2>/dev/null || true; done
   fi
   ct_umount "$name" || true
   run rmdir "$cg" 2>/dev/null || true
-  run rm -f "$RUN/$name.pid"
   # 上で使った cgroup.kill は、存在する場合 cgroup 内の全プロセスへ捕捉不能な
   # SIGKILL を送る。そのためコンソールを KD_GRAPHICS にしたバンドル
   #（フレームバッファへ直接描画するバンドル）は自分の後始末を実行できず、
