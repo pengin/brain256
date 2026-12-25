@@ -45,7 +45,9 @@ umount "${WORK}/p2"
 # を使う。そのため同梱されたカーネルモジュールはロードできず、削除する。
 rm -rf "${ROOTFS}/lib/modules" "${ROOTFS}/boot"/*
 
-rsync -a "${PROFILE_DIR}/overlay/" "${ROOTFS}/"
+# Linux では bind mount 上のファイルがホストのユーザーの所有に見える。そのまま写すと
+# 実機の / や /etc まで root 以外の所有になるので、root に直す。
+rsync -a --chown=0:0 "${PROFILE_DIR}/overlay/" "${ROOTFS}/"
 
 # --- 3.5. p3 オンデバイス resize 用 e2fsprogs 一式を同梱 --------------------
 mkdir -p "${ROOTFS}/usr/share/brainwrt-data-grow"
