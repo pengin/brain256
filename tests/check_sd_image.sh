@@ -57,10 +57,12 @@ for f in /bin/busybox /sbin/ujail /usr/sbin/brainwrt-ct /usr/sbin/brainwrt-kdres
          /usr/sbin/brainwrt-vtreset /etc/init.d/brainwrt-data-grow; do
     p2_has "$f"
 done
-st=$(p2 "stat /usr/sbin/brainwrt-ct")
-echo "${st}" | grep -qE 'Mode: +0755' || ng "brainwrt-ct の権限が 0755 でない"
-# 展開先のファイルシステムが所有者を保持しないと、ここが root でなくなる。
-echo "${st}" | grep -qE 'User: +0 +Group: +0 ' || ng "brainwrt-ct の所有者が root でない"
+p2 "stat /usr/sbin/brainwrt-ct" | grep -qE 'Mode: +0755' || ng "brainwrt-ct の権限が 0755 でない"
+# ビルドしたユーザーの所有のまま写したり、展開先のファイルシステムが所有者を保持
+# しなかったりすると、ここが root でなくなる。
+for f in / /etc /etc/init.d/brainwrt-ct /usr/sbin/brainwrt-ct /bin/busybox; do
+    p2 "stat $f" | grep -qE 'User: +0 +Group: +0 ' || ng "$f の所有者が root でない"
+done
 
 RCD=$(p2 "ls -p /etc/rc.d" | cut -d/ -f6)
 for l in S10brainwrt-data S15brainwrt-gadget S95brainwrt-ct; do
