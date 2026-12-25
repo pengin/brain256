@@ -151,6 +151,7 @@ docker-image: check-rootfs-fresh docker-dtb docker-loop-clean
 # IMG_SIZE_M を上げて自分でビルドする。
 # カーネルのリリースと同じ形にそろえる。タグと zip 名は sd-<version> で、
 # イメージ内の /brainwrt_version にも同じ文字列を書き込む。
+# 公開するものは .github/workflows/sd-release.yml が作る（版は起動時に指定する）。
 SD_RELEASE_VERSION?=2026-08-13
 SD_RELEASE_SIZE_M?=2048
 
