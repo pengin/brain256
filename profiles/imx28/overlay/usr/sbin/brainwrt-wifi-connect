@@ -60,4 +60,8 @@ while [ $i -lt 15 ]; do
 	i=$((i + 1))
 done
 
-udhcpc -i "$IFACE" -n -q -s /usr/share/udhcpc/brainwrt-host.script || echo "udhcpc on $IFACE failed" >&2
+# udhcpc はアドレスを取得すると常駐し、期限が来る前にリースを更新する。前回の
+# 実行で常駐したものが残っていれば止めてから始める。
+UDHCPC_PID="$RUN_DIR/brainwrt-udhcpc-$IFACE.pid"
+[ ! -f "$UDHCPC_PID" ] || kill "$(cat "$UDHCPC_PID")" 2>/dev/null || true
+udhcpc -i "$IFACE" -n -p "$UDHCPC_PID" -s /usr/share/udhcpc/brainwrt-host.script || echo "udhcpc on $IFACE failed" >&2

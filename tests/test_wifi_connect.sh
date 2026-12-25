@@ -41,4 +41,12 @@ for v in "abc${nl}	key_mgmt=NONE" "$(printf 'a\tb')" "abc${nl}"; do
     [ ! -s "$CALLS" ] || fail "断る前に何か実行した"
 done
 
+# 3. udhcpc を常駐させ（-q を付けない）、前回のものは止めてから始める
+sleep 60 & old=$!
+echo "$old" > "$WORK/run/brainwrt-udhcpc-wlan0.pid"
+connect ssid password || fail "再接続が失敗した"
+wait "$old" 2>/dev/null && fail "前回の udhcpc が止まっていない"
+grep -q '^udhcpc .*-p .*/brainwrt-udhcpc-wlan0.pid' "$CALLS" || fail "udhcpc の PID を記録していない"
+if grep -q '^udhcpc .* -q' "$CALLS"; then fail "udhcpc が取得後に終了する指定になっている"; fi
+
 echo "PASS: test_wifi_connect.sh"
