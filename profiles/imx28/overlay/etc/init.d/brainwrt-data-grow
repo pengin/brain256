@@ -1,7 +1,7 @@
 #!/bin/sh /etc/rc.common
 # p3（データパーティション）を実カード容量まで拡張する。
 #
-# 既定では動かない。overlay に /etc/rc.d/S9brainwrt-data-grow を置いていないため
+# 既定では動かない。overlay に /etc/rc.d/S11brainwrt-data-grow を置いていないため
 # である。下のとおり MBR を書き換えた直後に自分で reboot するので、初回起動の
 # 途中で予告なく再起動することになり、知らない人は故障を疑う。使う人が明示的に
 # 有効化したときだけ動かす。
@@ -18,8 +18,11 @@
 #（その ipk を集めるのが scripts/fetch_data_grow_ipks.sh）。下の ensure_resize2fs
 # は前者を先に見て、無ければ後者へ回る。
 #
-# brainwrt-data（mount、START=10）より前に完了させる必要がある。
-START=9
+# brainwrt-data（START=10）が /data をマウントした後、brainwrt-ct（START=95）が
+# コンテナを起動する前に動かす。マウント中の ext4 はオンラインで拡張できるが、
+# マウント前だと resize2fs は先に e2fsck -f を求めて失敗する。
+# rc.d は辞書順に実行されるので、1 桁の番号にしないこと（S9 は S95 より後になる）。
+START=11
 
 DISK_DEV="${DISK_DEV:-/dev/mmcblk1}"
 P3_DEV="${P3_DEV:-/dev/mmcblk1p3}"
