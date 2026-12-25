@@ -61,19 +61,43 @@ gen_manifest() { # gen_manifest <name> <image>
   } > "$mf"
 }
 
+# 途中で失敗したり Ctrl-C で止めたりしても、作業用のディレクトリとコンテナを残さない。
+tmp=""; stage=""; cid=""
+cleanup() {
+  [ -z "$cid" ] || docker rm "$cid" >/dev/null 2>&1 || true
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  [ -z "$stage" ] || rm -rf "$stage"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# イメージの rootfs を <dir> へ展開する。パイプでつなぐと docker export の失敗を
+# 見逃すので、いったんファイルに書く。
+export_image() { # export_image <image> <dir>
+  # import 由来イメージは CMD がなく docker create が拒否するため、プレースホルダー
+  # を渡す（コンテナは起動しない）。
+  cid=$(docker create "$1" /bin/true)
+  docker export -o "$tmp/image.tar" "$cid"
+  docker rm "$cid" >/dev/null; cid=""
+  tar -C "$2" -xf "$tmp/image.tar"
+  rm -f "$tmp/image.tar"
+}
+
 # build 済みイメージと base の rootfs を書き出し、差分（追加／変更）だけを
 # root/ へ抽出する。
 extract_delta() { # extract_delta <image> <out-root> [clean=1]
   img=$1; out=$2; clean=${3:-1}
   tmp=$(mktemp -d); built="$tmp/built"; base="$tmp/base"; mkdir -p "$built" "$base"
+  export_image "$img" "$built"
+  export_image "$BASE_IMAGE" "$base"
   # clean=1（build）: root/ を Dockerfile から完全再生成。clean=0（shell）:
   # 既存へ統合する。
-  [ "$clean" = 1 ] && rm -rf "$out"
-  mkdir -p "$out"
-  # import 由来イメージは CMD がなく docker create が拒否するため、プレースホルダー
-  # を渡す（コンテナは起動しない）。
-  cb=$(docker create "$img" /bin/true);         docker export "$cb"    | tar -C "$built" -xf - ; docker rm "$cb"    >/dev/null
-  cbase=$(docker create "$BASE_IMAGE" /bin/true); docker export "$cbase" | tar -C "$base"  -xf - ; docker rm "$cbase" >/dev/null
+  # root/ には Dockerfile が COPY する手書きのファイルもある。先に消すと、失敗した
+  # ときに作り直せなくなるので、隣に作り終えてから入れ替える。
+  dest="$out"
+  if [ "$clean" = 1 ]; then stage=$(mktemp -d "$out.new.XXXXXX"); dest="$stage"; fi
+  mkdir -p "$dest"
   # base と同一のファイルを除外（--compare-dest）し、実行時に lower から来る
   # 不要なパスも除外する。
   rsync -a --checksum --compare-dest="$base/" \
@@ -82,8 +106,9 @@ extract_delta() { # extract_delta <image> <out-root> [clean=1]
     --exclude='/proc' --exclude='/sys' --exclude='/dev' \
     --exclude='/tmp' --exclude='/var/lock' --exclude='/var/run' \
     --exclude='/var/opkg-lists' --exclude='/usr/lib/opkg' \
-    "$built/" "$out/"
-  rm -rf "$tmp"
+    "$built/" "$dest/"
+  if [ "$clean" = 1 ]; then rm -rf "$out"; mv "$stage" "$out"; stage=""; fi
+  rm -rf "$tmp"; tmp=""
 }
 
 cmd_build() {
