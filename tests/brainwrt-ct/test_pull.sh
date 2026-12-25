@@ -101,7 +101,7 @@ tmpdir_test="$root/tmpdir-under-test"; mkdir -p "$tmpdir_test"
 : > "$WGET_CALLS_FILE"
 export WGET_MODE=badmanifest
 ( export TMPDIR="$tmpdir_test"; no ct pull rb2 )
-leaked=$(find "$tmpdir_test" -name 'brainwrt-ct-pull-*')
+leaked=$(find "$tmpdir_test" -type f)
 [ -z "$leaked" ] || { echo "pull: temp file leak detected: $leaked"; fail=1; }
 export WGET_MODE=ok
 
@@ -133,6 +133,26 @@ else
   chmod 755 "$APPS/rmfail" 2>/dev/null || true
 fi
 export WGET_MODE=ok
+
+echo "--- pull downloads next to the bundles, not into the RAM-backed /tmp ---"
+: > "$WGET_CALLS_FILE"
+( unset TMPDIR; must ct pull dl )
+grep -q -- "-O $APPS/" "$WGET_CALLS_FILE" || { echo "pull: downloaded outside APPS: $(cat "$WGET_CALLS_FILE")"; fail=1; }
+
+echo "--- a bundle whose overlay cannot be unmounted must survive pull and remove ---"
+must ct pull busy
+printf '#!/bin/sh\nexit 1\n' > "$stub/umount"; chmod +x "$stub/umount"
+export BRAINWRT_CT_MOUNTS="$root/mounts"
+echo "overlay $APPS/busy/merged overlay rw 0 0" > "$BRAINWRT_CT_MOUNTS"
+no ct pull busy
+no ct remove busy --force
+[ -f "$APPS/busy/manifest.conf" ] && [ -f "$APPS/busy/root/usr/bin/foo" ] \
+  || { echo "busy bundle was damaged"; fail=1; }
+no ct down busy
+left=$(find "$APPS" -maxdepth 1 -name '.brainwrt-ct-*')
+[ -z "$left" ] || { echo "pull: leftovers after refusal: $left"; fail=1; }
+: > "$BRAINWRT_CT_MOUNTS"
+must ct pull busy
 
 rm -rf "$root" "$stub"
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

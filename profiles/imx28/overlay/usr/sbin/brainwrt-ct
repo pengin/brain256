@@ -199,7 +199,14 @@ cmd_down() {
   if [ -f "$cg/cgroup.kill" ]; then run sh -c "echo 1 > '$cg/cgroup.kill'"; else
     [ -f "$cg/cgroup.procs" ] && for p in $(cat "$cg/cgroup.procs" 2>/dev/null); do run kill "$p" 2>/dev/null || true; done
   fi
-  ct_umount "$name" || true
+  # kill してからプロセスが消えるまでには間がある。残っていると umount も rmdir も
+  # 失敗するので、少しだけ待つ。
+  tries=0
+  while [ "$DRY" != 1 ] && has_procs "$cg" && [ "$tries" -lt 5 ]; do
+    sleep "$REAP_POLL"; tries=$((tries + 1))
+  done
+  unmounted=1
+  ct_umount "$name" || unmounted=0
   run rmdir "$cg" 2>/dev/null || true
   # 上で使った cgroup.kill は、存在する場合 cgroup 内の全プロセスへ捕捉不能な
   # SIGKILL を送る。そのためコンソールを KD_GRAPHICS にしたバンドル
@@ -215,6 +222,10 @@ cmd_down() {
   # 渡さない toggle ではなく明示的に "1" を渡すのは、現在どの VT が active でも
   # 確実に tty1 へ着地させる必要があるため。
   run "$VTRESET" 1 2>/dev/null || true
+  if [ "$unmounted" = 0 ]; then
+    echo "brainwrt-ct: cannot unmount $merged (still in use?)" >&2
+    return 1
+  fi
   echo "brainwrt-ct: down $name"
 }
 
@@ -297,17 +308,20 @@ cmd_install() {
   name=${1:?"usage: install <name> <dir|tar>"}; check_name "$name"; src=${2:?"usage: install <name> <dir|tar>"}
   dst="$APPS/$name"
   [ -e "$dst" ] && die "already registered: $name (remove it first)"
+  [ -d "$src" ] || [ -f "$src" ] || die "no such source: $src"
+  # 展開前にメンバー名を検査し、絶対パス／`..` 要素を含むものを拒否する
+  #（BusyBox tar 自体は無害化するが、tar 実装依存にしない防御多重化）。
+  if [ -f "$src" ] && tar tf "$src" 2>/dev/null | grep -qE '(^/|(^|/)\.\.(/|$))'; then
+    die "unsafe tar member path (absolute or '..') in: $src"
+  fi
   run mkdir -p "$dst"
-  if [ -d "$src" ]; then run sh -c "cp -a \"$src/.\" \"$dst/\""
-  elif [ -f "$src" ]; then
-    # 展開前にメンバー名を検査し、絶対パス／`..` 要素を含むものを拒否する
-    #（BusyBox tar 自体は無害化するが、tar 実装依存にしない防御多重化）。
-    if tar tf "$src" 2>/dev/null | grep -qE '(^/|(^|/)\.\.(/|$))'; then
-      rm -rf "$dst"
-      die "unsafe tar member path (absolute or '..') in: $src"
-    fi
-    run tar xf "$src" -C "$dst"
-  else die "no such source: $src"; fi
+  # 途中で失敗したら登録先ごと消す。残すと壊れたまま登録済みになり、正しい
+  # バンドルで install し直しても「登録済み」として断られる。
+  if [ -d "$src" ]; then
+    run cp -a "$src/." "$dst/" || { rm -rf "$dst"; die "failed to copy: $src"; }
+  else
+    run tar xf "$src" -C "$dst" || { rm -rf "$dst"; die "failed to extract: $src"; }
+  fi
   [ "$DRY" = 1 ] || [ -f "$dst/manifest.conf" ] || { rm -rf "$dst"; die "invalid bundle (no manifest.conf): $src"; }
   echo "brainwrt-ct: installed $name"
 }
@@ -321,7 +335,8 @@ cmd_remove() {
     cmd_down "$name"
   fi
   # procs が死んでいても overlay が残っていれば剥がしてから削除(クラッシュ後の後始末)
-  ct_umount "$name" || true
+  # 外れないまま消すと、マウントの中まで削除が及び、バンドルが半端に壊れる。
+  ct_umount "$name" || die "cannot unmount $d/merged; $name was not removed"
   run rm -rf "$d"
   echo "brainwrt-ct: removed $name"
 }
@@ -339,9 +354,13 @@ cmd_pull() {
   esac
   need wget
   url="${BRAINWRT_CT_REGISTRY_URL:?"BRAINWRT_CT_REGISTRY_URL not set"}/bundles/$pull_name/$version"
+  # /tmp は RAM 上の tmpfs で、大きいバンドルが入らない。置き場と同じ SD カードに
+  # ダウンロードする。
+  dl_dir=${TMPDIR:-$APPS}
+  mkdir -p "$dl_dir"
   # 一時ファイル名に pull_name を含めない。レジストリが許可する最大長の
   # バンドル名でも、ファイル名自体が NAME_MAX を超えないようにする。
-  tmp=$(mktemp "${TMPDIR:-/tmp}/brainwrt-ct-pull-XXXXXX")
+  tmp=$(mktemp "$dl_dir/.brainwrt-ct-download-XXXXXX")
   staging=""
   # staging はまだ計算前（=空文字）のことがある。cmd_install 内の tar 展開失敗などで
   # trap がその状態で発火しても set -u で落ちないよう、先に初期化しておく。
@@ -368,7 +387,12 @@ cmd_pull() {
   # 以降は trap の cleanup 対象から外す。
   staging_cleanup=0
   if [ -d "$APPS/$pull_name" ]; then
-    cmd_down "$pull_name" 2>/dev/null || true
+    # 止められなければ、旧バンドルには触らずにやめる。まだ何も入れ替えていない
+    # ので、staging は残さずに片付ける。
+    if ! cmd_down "$pull_name"; then
+      staging_cleanup=1
+      die "pull: $pull_name is still in use; it was not replaced"
+    fi
     run rm -rf "$APPS/$pull_name"
   fi
   run mv "$APPS/$staging" "$APPS/$pull_name"
