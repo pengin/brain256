@@ -40,12 +40,20 @@ if [ -n "${SRC}" ]; then
 else
     SRC="${BUILD_DIR}/linux-brain"
     if [ ! -d "${SRC}/.git" ]; then
-        echo "linux-brain: ${COMMIT} を取得します"
         mkdir -p "${SRC}"
         git -C "${SRC}" init -q
-        git -C "${SRC}" remote add origin "${URL}"
-        git -C "${SRC}" fetch -q --depth 1 origin "${COMMIT}"
+    fi
+    # 前回の clone が残っていても、そのまま信用しない。COMMIT を更新したあとや、
+    # 取得が途中で失敗したあとは、ピン留めと違うソースになっている。
+    if [ "$(git -C "${SRC}" rev-parse -q --verify HEAD || true)" != "${COMMIT}" ]; then
+        echo "linux-brain: ${COMMIT} を取得します"
+        git -C "${SRC}" fetch -q --depth 1 "${URL}" "${COMMIT}"
         git -C "${SRC}" checkout -q FETCH_HEAD
+    fi
+    HEAD_SHA=$(git -C "${SRC}" rev-parse HEAD)
+    if [ "${HEAD_SHA}" != "${COMMIT}" ]; then
+        echo "error: ${SRC} の HEAD が ${HEAD_SHA} で、ピン留め ${COMMIT} と違います" >&2
+        exit 1
     fi
 fi
 
