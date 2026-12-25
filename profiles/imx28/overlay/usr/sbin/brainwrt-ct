@@ -11,6 +11,7 @@ DRY="${BRAINWRT_CT_DRYRUN:-0}"
 KDRESET="${BRAINWRT_CT_KDRESET:-brainwrt-kdreset}"
 VTRESET="${BRAINWRT_CT_VTRESET:-brainwrt-vtreset}"
 REAP_POLL="${BRAINWRT_CT_REAP_POLL:-1}"
+MOUNTS="${BRAINWRT_CT_MOUNTS:-/proc/mounts}"
 
 die() { echo "brainwrt-ct: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
@@ -61,7 +62,17 @@ mf_val() { # mf_val <name> <key> : manifest から 1 値取得(key="v" / key=v �
 # 使えない。実際に 1 行（PID）読めるかで稼働判定する。
 has_procs() { [ -e "$1/cgroup.procs" ] && read -r _ < "$1/cgroup.procs" 2>/dev/null; }
 ct_up() { has_procs "$CGBASE/$1"; }
-ct_mounted() { grep -q " $APPS/$1/merged overlay " /proc/mounts 2>/dev/null; }
+ct_mounted() { grep -q " $APPS/$1/merged overlay " "$MOUNTS" 2>/dev/null; }
+# 起動した直後は、まだ cgroup に登録されていないことがある。PID ファイルも見る。
+ct_alive() {
+  ct_up "$1" && return 0
+  pid=$(cat "$RUN/$1.pid" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+# merged を外す。過去の二重マウントが残っていても、すべて外れるまで繰り返す。
+ct_umount() {
+  if [ "$DRY" = 1 ]; then run umount "$APPS/$1/merged"; return 0; fi
+  while ct_mounted "$1"; do umount "$APPS/$1/merged" 2>/dev/null || return 1; done
+}
 
 load_manifest() {
   name=$1; check_name "$name"; d="$APPS/$name"
@@ -101,6 +112,12 @@ load_manifest() {
 cmd_up() {
   name=$1; load_manifest "$name"; d="$APPS/$name"
   merged="$d/merged"; upper="$d/root"; work="$d/work"
+  # 同じ upper/work の overlay を重ねると動作が保証されない。起動中なら断り、
+  # クラッシュ後にマウントだけが残っているときは、外してから始める。
+  if ct_alive "$name"; then die "already up: $name (run 'down $name' first)"; fi
+  if ct_mounted "$name"; then
+    ct_umount "$name" || die "stale overlay is still in use: $merged"
+  fi
   mkdir -p "$upper" "$work" "$merged"
   # overlay マウント
   run mount -t overlay overlay -o "lowerdir=/,upperdir=$upper,workdir=$work" "$merged"
@@ -163,7 +180,7 @@ cmd_down() {
   if [ -f "$cg/cgroup.kill" ]; then run sh -c "echo 1 > '$cg/cgroup.kill'"; else
     [ -f "$cg/cgroup.procs" ] && for p in $(cat "$cg/cgroup.procs" 2>/dev/null); do run kill "$p" 2>/dev/null || true; done
   fi
-  run umount "$merged" 2>/dev/null || true
+  ct_umount "$name" || true
   run rmdir "$cg" 2>/dev/null || true
   run rm -f "$RUN/$name.pid"
   # 上で使った cgroup.kill は、存在する場合 cgroup 内の全プロセスへ捕捉不能な
@@ -286,7 +303,7 @@ cmd_remove() {
     cmd_down "$name"
   fi
   # procs が死んでいても overlay が残っていれば剥がしてから削除(クラッシュ後の後始末)
-  ct_mounted "$name" && run umount "$d/merged" 2>/dev/null || true
+  ct_umount "$name" || true
   run rm -rf "$d"
   echo "brainwrt-ct: removed $name"
 }

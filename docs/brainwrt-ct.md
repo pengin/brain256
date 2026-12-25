@@ -115,7 +115,7 @@ brainwrt-ct pull <name> [version]
 
 | コマンド | 動作 |
 |---|---|
-| `up` | overlayfs をマウントし、cgroup を作成してから `ujail` で起動します。 |
+| `up` | overlayfs をマウントし、cgroup を作成してから `ujail` で起動します。起動中のバンドルにはエラーを返します。 |
 | `down` | プロセスを停止し、overlayfs、cgroup、PID ファイルを片付けます。 |
 | `list` | 登録済みバンドルの状態、プロセス数、メモリ使用量、CPU 使用量を一覧表示します。 |
 | `top` | 起動中バンドルの CPU 使用率とメモリ使用率を表示します。間隔の既定値は 1 秒です。 |
@@ -306,6 +306,7 @@ cgroup、procfs、sysfs の仮想ファイルは、内容があっても `stat` 
 | `BRAINWRT_CT_APPS` | `/data/apps` | バンドルの置き場を変更します。 |
 | `BRAINWRT_CT_CGROOT` | `/sys/fs/cgroup` | cgroup のルートを変更します。テストでは偽のツリーを指定します。 |
 | `BRAINWRT_CT_RUN` | `/var/run/brainwrt-ct` | PID ファイルの置き場を変更します。 |
+| `BRAINWRT_CT_MOUNTS` | `/proc/mounts` | マウントの一覧を読む場所を変更します。テスト用です。 |
 | `BRAINWRT_CT_REGISTRY_URL` | なし | `pull` がアクセスするレジストリのベース URL です。 |
 | `BRAINWRT_CT_KDRESET` | `brainwrt-kdreset` | `down` 後に呼ぶコンソールリセットヘルパーを変更します。 |
 | `BRAINWRT_CT_VTRESET` | `brainwrt-vtreset` | `down` 後に呼ぶ仮想端末リセットヘルパーを変更します。 |
