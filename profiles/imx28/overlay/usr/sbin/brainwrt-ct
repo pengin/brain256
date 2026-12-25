@@ -300,7 +300,8 @@ set_autostart() { # set_autostart <name> <0|1>
   if grep -q '^autostart=' "$f"; then
     sed 's/^autostart=.*/autostart="'"$val"'"/' "$f" > "$tmp"
   else
-    { cat "$f"; echo "autostart=\"$val\""; } > "$tmp"
+    # 末尾に改行がないと、最後の行とつながって manifest が壊れる。
+    { cat "$f"; [ -z "$(tail -c 1 "$f")" ] || echo; echo "autostart=\"$val\""; } > "$tmp"
   fi
   mv "$tmp" "$f"
 }

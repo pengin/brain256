@@ -106,6 +106,12 @@ printf 'exec="/x"\n' > "$APPS/foo/manifest.conf"   # autostart 行なし
 must ct enable foo
 grep -q '^autostart="1"' "$APPS/foo/manifest.conf" || { echo "enable did not append autostart"; fail=1; }
 
+echo "--- enable must not join the last line when it has no newline ---"
+printf 'exec="/x"' > "$APPS/foo/manifest.conf"
+must ct enable foo
+printf 'exec="/x"\nautostart="1"\n' | cmp -s - "$APPS/foo/manifest.conf" \
+  || { echo "enable broke the manifest:"; cat "$APPS/foo/manifest.conf"; fail=1; }
+
 echo "--- list shows registered foo as down/on ---"
 out=$(ct list); echo "$out"
 echo "$out" | grep -qE 'foo .*down .*on' || { echo "list row mismatch"; fail=1; }
