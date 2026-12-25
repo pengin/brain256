@@ -141,6 +141,9 @@ grep -q -- "-O $APPS/" "$WGET_CALLS_FILE" || { echo "pull: downloaded outside AP
 
 echo "--- a bundle whose overlay cannot be unmounted must survive pull and remove ---"
 must ct pull busy
+# 1 つ前のケースは、検証済みの staging をわざと残す。それと区別するため差を見る。
+leftovers() { find "$APPS" -maxdepth 1 -name '.brainwrt-ct-*' | sort; }
+before=$(leftovers)
 printf '#!/bin/sh\nexit 1\n' > "$stub/umount"; chmod +x "$stub/umount"
 export BRAINWRT_CT_MOUNTS="$root/mounts"
 echo "overlay $APPS/busy/merged overlay rw 0 0" > "$BRAINWRT_CT_MOUNTS"
@@ -149,8 +152,7 @@ no ct remove busy --force
 [ -f "$APPS/busy/manifest.conf" ] && [ -f "$APPS/busy/root/usr/bin/foo" ] \
   || { echo "busy bundle was damaged"; fail=1; }
 no ct down busy
-left=$(find "$APPS" -maxdepth 1 -name '.brainwrt-ct-*')
-[ -z "$left" ] || { echo "pull: leftovers after refusal: $left"; fail=1; }
+[ "$(leftovers)" = "$before" ] || { echo "pull: leftovers after refusal: $(leftovers)"; fail=1; }
 : > "$BRAINWRT_CT_MOUNTS"
 must ct pull busy
 
