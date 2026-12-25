@@ -13,10 +13,12 @@ REPO=/work
 ROOTFS=${REPO}/rootfs
 PROFILE_DIR=${REPO}/profiles/${PROFILE}
 IMG_GZ=${REPO}/cache/openwrt-${VERSION}-mxs-generic-${DONOR}-ext4-sdcard.img.gz
+IPK_CACHE=${REPO}/cache/data-grow-ipks
 OUT=${REPO}/output/rootfs-${PROFILE}.tar
 WORK=$(mktemp -d)
 
 [ -f "${IMG_GZ}" ] || { echo "error: run 'make fetch' first (${IMG_GZ} missing)" >&2; exit 1; }
+ls "${IPK_CACHE}"/*.ipk >/dev/null 2>&1 || { echo "error: run 'make fetch' first (${IPK_CACHE}/*.ipk missing)" >&2; exit 1; }
 [ -d "${PROFILE_DIR}" ] || { echo "error: unknown profile ${PROFILE}" >&2; exit 1; }
 
 cleanup() {
@@ -46,8 +48,6 @@ rm -rf "${ROOTFS}/lib/modules" "${ROOTFS}/boot"/*
 rsync -a "${PROFILE_DIR}/overlay/" "${ROOTFS}/"
 
 # --- 3.5. p3 オンデバイス resize 用 e2fsprogs 一式を同梱 --------------------
-IPK_CACHE="${REPO}/cache/data-grow-ipks"
-[ -d "${IPK_CACHE}" ] || { echo "error: run './scripts/fetch_data_grow_ipks.sh' first (${IPK_CACHE} missing)" >&2; exit 1; }
 mkdir -p "${ROOTFS}/usr/share/brainwrt-data-grow"
 cp "${IPK_CACHE}"/*.ipk "${ROOTFS}/usr/share/brainwrt-data-grow/"
 
